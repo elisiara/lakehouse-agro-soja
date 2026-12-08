@@ -33,6 +33,7 @@ API IBGE / BCB
 - IBGE Silver: uma linha por UF e ano (chave `codigo_uf + ano_safra`).
 - BCB Silver: uma linha por série e data (chave `series_id + data_referencia`).
 - Bronze: uma linha por registro JSON da resposta da API, acrescida apenas de `_ingested_at` e `_source_file`.
+- O SIDRA envia uma linha de rótulos de coluna junto aos dados; a Bronze preserva essa resposta e a Silver exclui linhas cujo código de UF, variável ou ano não seja numérico, registrando a contagem fora do escopo.
 
 ## Idempotência e versão
 

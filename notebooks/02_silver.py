@@ -74,9 +74,22 @@ def contar_chaves_duplicadas(df, chaves):
 
 def silver_ibge():
     bronze = spark.table("`agro-soja`.bronze.ibge_pam_soja_raw")
+    total_bronze = bronze.count()
+    dados_no_escopo = bronze.filter(
+        F.col("D1C").rlike(r"^\d+$")
+        & F.col("D2C").rlike(r"^\d+$")
+        & F.col("D3C").rlike(r"^\d{4}$")
+    )
+    total_no_escopo = dados_no_escopo.count()
+    print(
+        "Escopo IBGE: "
+        f"Bronze={total_bronze} linhas, "
+        f"válidas={total_no_escopo}, "
+        f"fora do escopo={total_bronze - total_no_escopo} "
+        "(cabeçalho ou códigos não numéricos)"
+    )
 
-    fonte = (bronze
-        .filter(F.col("D2C").isNotNull())
+    fonte = (dados_no_escopo
         .select(
             F.col("D1C").cast("string").alias("codigo_uf"),
             F.col("D1N").alias("uf"),
