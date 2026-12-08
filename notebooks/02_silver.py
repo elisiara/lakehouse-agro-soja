@@ -89,16 +89,36 @@ def silver_ibge():
         "(cabeçalho ou códigos não numéricos)"
     )
 
-    fonte = (dados_no_escopo
+    fonte_bruta = (dados_no_escopo
         .select(
             F.col("D1C").cast("string").alias("codigo_uf"),
             F.col("D1N").alias("uf"),
             F.col("D3C").cast("int").alias("ano_safra"),
             F.col("D2C").cast("string").alias("variavel"),
-            F.regexp_replace(F.col("V").cast("string"), ",", ".").cast("decimal(18,3)").alias("valor"),
+            F.col("V").cast("string").alias("valor_original"),
             F.col("_ingested_at"),
             F.col("_source_file"),
         ))
+    fonte_com_valor = fonte_bruta.withColumn(
+        "valor",
+        F.when(
+            F.trim(F.col("valor_original")) == "-",
+            F.lit(0).cast("decimal(18,3)"),
+        ).otherwise(
+            F.expr(
+                "try_cast(regexp_replace(valor_original, ',', '.') AS DECIMAL(18,3))"
+            )
+        ),
+    )
+    valores_nao_numericos = fonte_com_valor.filter(F.col("valor").isNull())
+    total_nao_numericos = valores_nao_numericos.count()
+    print(
+        "Valores PAM sem número (convertidos para NULL e excluídos pela DQ): "
+        f"{total_nao_numericos} registros"
+    )
+    if total_nao_numericos:
+        display(valores_nao_numericos.groupBy("valor_original").count())
+    fonte = fonte_com_valor.drop("valor_original")
 
     pivotado = (fonte.groupBy(
             "codigo_uf","uf","ano_safra","_ingested_at","_source_file"
