@@ -59,7 +59,17 @@ def contar_violacoes(df, regras):
     for nome, condicao in regras:
         violacoes = df.filter(condicao).count()
         print(f"{nome}: {violacoes} linhas")
-    return regras
+
+
+def contar_chaves_duplicadas(df, chaves):
+    chaves_duplicadas = (
+        df.groupBy(*chaves)
+        .count()
+        .filter(F.col("count") > 1)
+        .select(*chaves)
+    )
+    linhas_duplicadas = df.join(chaves_duplicadas, chaves, "left_semi").count()
+    print(f"chave repetida ({' + '.join(chaves)}): {linhas_duplicadas} linhas")
 
 
 def silver_ibge():
@@ -86,14 +96,6 @@ def silver_ibge():
         .withColumnRenamed("112","rendimento_kg_ha")
     )
 
-    pivotado = pivotado.withColumn(
-        "uf_sigla",
-        F.coalesce(
-            F.create_map([F.lit(k) for k in SIGLAS for x in (0,)]),
-            F.col("uf_sigla")
-        )
-    ) if False else pivotado
-
     sigla_map = F.create_map(*[x for k,v in SIGLAS.items() for x in (F.lit(k), F.lit(v))])
     pivotado = pivotado.withColumn("uf_sigla", sigla_map[F.col("codigo_uf")])
     pivotado = pivotado.withColumn(
@@ -106,28 +108,27 @@ def silver_ibge():
             F.col("rendimento_kg_ha").cast("string")), 256)
     )
 
+    fora_intervalo = (
+        F.col("quantidade_ton").isNull()
+        | ~F.col("quantidade_ton").between(0, 1_000_000_000)
+        | F.col("area_colhida_ha").isNull()
+        | ~F.col("area_colhida_ha").between(0, 100_000_000)
+        | F.col("rendimento_kg_ha").isNull()
+        | ~F.col("rendimento_kg_ha").between(0, 12_000)
+    )
     regras = [
         ("chave nula", F.col("codigo_uf").isNull() | F.col("ano_safra").isNull()),
-        ("chave repetida", F.col("codigo_uf").isNull()), # contada separadamente abaixo
-        ("valores fora do intervalo plausível",
-         F.coalesce(F.col("quantidade_ton"), F.lit(0)).between(0, 1_000_000_000) == False
-         | F.coalesce(F.col("area_colhida_ha"), F.lit(0)).between(0, 100_000_000) == False
-         | F.coalesce(F.col("rendimento_kg_ha"), F.lit(0)).between(0, 12_000) == False),
+        ("valores fora do intervalo plausível", fora_intervalo),
         ("ano futuro", F.col("ano_safra") > F.year(F.current_date())),
     ]
     contar_violacoes(pivotado, regras)
-
-    duplicadas = (pivotado.groupBy("codigo_uf","ano_safra")
-                  .count().filter(F.col("count") > 1))
-    print(f"chave repetida (UF+ano): {duplicadas.count()} linhas de chave")
+    contar_chaves_duplicadas(pivotado, ["codigo_uf", "ano_safra"])
 
     valida = (
         pivotado
         .filter(F.col("codigo_uf").isNotNull() & F.col("ano_safra").isNotNull())
         .filter(F.col("ano_safra") <= F.year(F.current_date()))
-        .filter(F.coalesce(F.col("quantidade_ton"), F.lit(0)).between(0, 1_000_000_000))
-        .filter(F.coalesce(F.col("area_colhida_ha"), F.lit(0)).between(0, 100_000_000))
-        .filter(F.coalesce(F.col("rendimento_kg_ha"), F.lit(0)).between(0, 12_000))
+        .filter(~fora_intervalo)
         .dropDuplicates(["codigo_uf","ano_safra"])
     )
 
@@ -137,8 +138,7 @@ def silver_ibge():
         USING ibge_silver_source AS s
         ON t.codigo_uf = s.codigo_uf
            AND t.ano_safra = s.ano_safra
-           AND t._source_version <> s._source_version
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND t._source_version <> s._source_version THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
 
@@ -167,29 +167,23 @@ def silver_bcb():
             F.sha2(F.concat_ws("|",F.col("series_id"),F.col("data_referencia").cast("string"),F.col("valor").cast("string")),256))
     )
 
+    fora_intervalo = (
+        F.col("valor").isNull()
+        | ((F.col("series_id") == "10813") & ~F.col("valor").between(0.01, 100))
+        | (F.col("series_id").isin("11", "12") & ~F.col("valor").between(-1, 100))
+    )
     regras = [
         ("chave nula", F.col("series_id").isNull() | F.col("data_referencia").isNull()),
-        ("chave repetida", F.col("series_id").isNull()), # contada separadamente abaixo
-        ("valor fora do intervalo plausível",
-         F.col("valor").isNull()
-         | ((F.col("series_id") == "10813") & ((F.col("valor") <= 0) | (F.col("valor") > 100)))
-         | (F.col("series_id").isin("11","12") & ((F.col("valor") < -1) | (F.col("valor") > 100)))),
+        ("valor fora do intervalo plausível", fora_intervalo),
         ("data futura", F.col("data_referencia") > F.current_date()),
     ]
     contar_violacoes(fonte, regras)
-
-    duplicadas = (fonte.groupBy("series_id","data_referencia")
-                  .count().filter(F.col("count") > 1))
-    print(f"chave repetida (series_id+data): {duplicadas.count()} linhas de chave")
+    contar_chaves_duplicadas(fonte, ["series_id", "data_referencia"])
 
     valida = (fonte
         .filter(F.col("series_id").isNotNull() & F.col("data_referencia").isNotNull())
         .filter(F.col("data_referencia") <= F.current_date())
-        .filter(F.col("valor").isNotNull())
-        .filter(
-            ((F.col("series_id") == "10813") & F.col("valor").between(0.01,100))
-            | (F.col("series_id").isin("11","12") & F.col("valor").between(-1,100))
-        )
+        .filter(~fora_intervalo)
         .dropDuplicates(["series_id","data_referencia"])
     )
     valida.createOrReplaceTempView("bcb_silver_source")
@@ -198,8 +192,7 @@ def silver_bcb():
         USING bcb_silver_source AS s
         ON t.series_id = s.series_id
            AND t.data_referencia = s.data_referencia
-           AND t._source_version <> s._source_version
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND t._source_version <> s._source_version THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
 

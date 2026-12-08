@@ -77,6 +77,19 @@ def chamar(url, params=None, tentativas=5):
             time.sleep(espera)
             continue
         resposta.raise_for_status()
+        try:
+            resposta.json()
+        except ValueError as erro:
+            if tentativa == tentativas - 1:
+                trecho = resposta.text[:200]
+                raise ValueError(
+                    f"Resposta sem JSON válido de {resposta.url} "
+                    f"(HTTP {resposta.status_code}; corpo={trecho!r})"
+                ) from erro
+            espera = 2 ** tentativa
+            print(f"Resposta sem JSON válido; nova tentativa em {espera}s")
+            time.sleep(espera)
+            continue
         return resposta
     resposta.raise_for_status()
 
