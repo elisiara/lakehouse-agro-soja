@@ -29,7 +29,7 @@ FONTES = {
     "ibge": {
         "tabela": "ibge_pam_soja_raw",
         "landing": "/Volumes/agro-soja/bronze/landing_ibge/ibge_pam",
-        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/ibge_pam",
+        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/ibge_pam_sidra_pathfix",
         "partition_columns": "ano",
     },
     "bcb": {
@@ -95,15 +95,23 @@ def chamar(url, params=None, tentativas=5):
 
 
 def extrair_ibge():
-    url = "https://apisidra.ibge.gov.br/values/t/1612/n3/all/v/214,215,216,112"
     falhas = []
     total = 0
     for ano in range(ANO_INICIO, ANO_FIM + 1):
-        params = {"p": str(ano), "c81": "2713"}
+        url = (
+            "https://apisidra.ibge.gov.br/values/"
+            f"t/1612/n3/all/v/214,215,216,112/p/{ano}/c81/2713"
+        )
         destino = f"{LANDING}/ano={ano}/mes=01.json"
         try:
-            resposta = chamar(url, params=params)
+            resposta = chamar(url)
             payload = resposta.json()
+            anos_retornados = {linha.get("D3C") for linha in payload[1:]}
+            if anos_retornados != {str(ano)}:
+                raise ValueError(
+                    f"SIDRA deveria retornar o ano {ano}, "
+                    f"mas retornou {sorted(anos_retornados)}"
+                )
             recebidos = max(len(payload) - 1, 0)
             os.makedirs(os.path.dirname(destino), exist_ok=True)
             with open(destino, "wb") as arquivo:

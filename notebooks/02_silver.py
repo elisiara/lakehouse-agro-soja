@@ -79,6 +79,7 @@ def silver_ibge():
         F.col("D1C").rlike(r"^\d+$")
         & F.col("D2C").rlike(r"^\d+$")
         & F.col("D3C").rlike(r"^\d{4}$")
+        & (F.col("D3C") == F.col("ano").cast("string"))
     )
     total_no_escopo = dados_no_escopo.count()
     print(
@@ -86,7 +87,7 @@ def silver_ibge():
         f"Bronze={total_bronze} linhas, "
         f"válidas={total_no_escopo}, "
         f"fora do escopo={total_bronze - total_no_escopo} "
-        "(cabeçalho ou códigos não numéricos)"
+        "(cabeçalho, códigos não numéricos ou ano divergente da partição)"
     )
 
     fonte_bruta = (dados_no_escopo

@@ -38,7 +38,7 @@ API IBGE / BCB
 
 ## Idempotência e versão
 
-O Auto Loader usa um checkpoint distinto para IBGE e BCB. Arquivos landing têm nomes determinísticos por ano/mês (IBGE usa mês 01 como fatia anual). Os MERGE da Silver comparam `_source_version`; uma segunda execução não deve atualizar linhas iguais. A Bronze pode registrar 0 linhas novas na segunda execução.
+O Auto Loader usa um checkpoint distinto para IBGE e BCB. Arquivos landing têm nomes determinísticos por ano/mês (IBGE usa mês 01 como fatia anual). Os filtros de ano e produto da API SIDRA fazem parte do caminho da URL; a Silver também confere o ano do conteúdo com a partição da landing. O checkpoint IBGE `ibge_pam_sidra_pathfix` permite reler os arquivos corrigidos, sem apagar a Bronze anterior. Os MERGE da Silver comparam `_source_version`; uma segunda execução não deve atualizar linhas iguais. A Bronze pode registrar 0 linhas novas na segunda execução.
 
 ## Data quality Silver
 
