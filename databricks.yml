@@ -1,0 +1,51 @@
+bundle:
+  name: lakehouse-agro-soja
+
+targets:
+  dev:
+    mode: development
+    default: true
+
+resources:
+  jobs:
+    lakehouse_agro_soja:
+      name: lakehouse-agro-soja-pipeline
+      tasks:
+        - task_key: bronze_ibge
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze_ingestao.py
+            base_parameters:
+              fonte: ibge
+              ano_inicio: "2018"
+              ano_fim: "2024"
+              extrair: sim
+        - task_key: bronze_bcb
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze_ingestao.py
+            base_parameters:
+              fonte: bcb
+              ano_inicio: "2018"
+              ano_fim: "2024"
+              mes_inicio: "1"
+              mes_fim: "12"
+              extrair: sim
+        - task_key: silver_ibge
+          depends_on:
+            - task_key: bronze_ibge
+          notebook_task:
+            notebook_path: ./notebooks/02_silver.py
+            base_parameters:
+              fonte: ibge
+        - task_key: silver_bcb
+          depends_on:
+            - task_key: bronze_bcb
+          notebook_task:
+            notebook_path: ./notebooks/02_silver.py
+            base_parameters:
+              fonte: bcb
+        - task_key: gold
+          depends_on:
+            - task_key: silver_ibge
+            - task_key: silver_bcb
+          notebook_task:
+            notebook_path: ./notebooks/03_gold.py
