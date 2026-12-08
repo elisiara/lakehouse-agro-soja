@@ -34,7 +34,7 @@ API IBGE / BCB
 - BCB Silver: uma linha por série e data (chave `series_id + data_referencia`).
 - Bronze: uma linha por registro JSON da resposta da API, acrescida apenas de `_ingested_at` e `_source_file`.
 - O SIDRA envia uma linha de rótulos de coluna junto aos dados; a Bronze preserva essa resposta e a Silver exclui linhas cujo código de UF, variável ou ano não seja numérico, registrando a contagem fora do escopo.
-- Na PAM, o marcador `-` é convertido para zero; outros valores não numéricos (por exemplo, `..`) são convertidos com `try_cast` para `NULL`, contados e excluídos da Silver quando deixam uma métrica obrigatória ausente na UF-safra.
+- Na PAM, os marcadores `-` e `--` são convertidos para zero; outros valores não numéricos (por exemplo, `..`) são convertidos com `try_cast` para `NULL`, contados e excluídos da Silver quando deixam uma métrica obrigatória ausente na UF-safra.
 
 ## Idempotência e versão
 

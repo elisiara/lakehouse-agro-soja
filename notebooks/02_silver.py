@@ -102,7 +102,7 @@ def silver_ibge():
     fonte_com_valor = fonte_bruta.withColumn(
         "valor",
         F.when(
-            F.trim(F.col("valor_original")) == "-",
+            F.trim(F.col("valor_original")).isin("-", "--"),
             F.lit(0).cast("decimal(18,3)"),
         ).otherwise(
             F.expr(
