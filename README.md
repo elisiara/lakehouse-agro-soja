@@ -4,6 +4,108 @@ Pipeline Lakehouse no Databricks (**Landing → Bronze → Silver → Gold**) im
 
 ---
 
+## Passo a Passo: Clonar e Executar do Zero
+
+Este guia prepara o ambiente local e o workspace Databricks para executar o pipeline completo, da ingestão até as tabelas Gold. Os comandos abaixo são executados no terminal local, exceto quando indicam o Databricks SQL Editor.
+
+### 1. Pré-requisitos
+
+- Uma conta e um workspace Databricks com **Unity Catalog** habilitado. O [Databricks Free Edition](https://www.databricks.com/product/free-edition) pode ser usado se oferecer ao seu workspace as permissões e recursos necessários.
+- Permissão para criar ou usar catálogo, schemas, volumes e executar Jobs/notebooks no workspace. A pessoa que autenticar o CLI também precisa ter permissão de escrita no volume de entrada CEPEA.
+- Acesso à internet pelo workspace Databricks para consultar as APIs públicas do IBGE SIDRA e do Banco Central (BCB SGS).
+- [Git](https://git-scm.com/) para clonar o repositório.
+- [Databricks CLI versão 1.0.0 ou superior](https://docs.databricks.com/dev-tools/cli/install.html), para autenticar, validar, implantar e executar o Asset Bundle.
+
+Instalação do CLI:
+
+```powershell
+# Windows (PowerShell)
+winget install Databricks.DatabricksCLI
+```
+
+```bash
+# macOS
+brew tap databricks/tap && brew install databricks
+```
+
+No Linux, siga as instruções de instalação da [documentação oficial do Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html). Confirme a instalação com:
+
+```bash
+databricks --version
+```
+
+Não é necessário instalar Python, Spark ou dependências do projeto na máquina local: o pipeline executa no Databricks, e a dependência `xlrd` da leitura CEPEA é declarada pelo Job.
+
+### 2. Clonar o repositório
+
+```bash
+git clone https://github.com/elisiara/lakehouse-agro-soja.git
+cd lakehouse-agro-soja
+```
+
+Execute os próximos comandos a partir da pasta clonada, onde está o arquivo `databricks.yml`.
+
+### 3. Autenticar no workspace Databricks
+
+Copie o endereço do workspace da barra do navegador e use-o no comando abaixo. O login abre o fluxo de autenticação no navegador e salva o perfil localmente em `~/.databrickscfg`; não coloque URL ou token no repositório.
+
+```bash
+databricks auth login --host https://<URL-do-seu-workspace> --profile agro-soja
+databricks current-user me -p agro-soja
+```
+
+Se a autenticação falhar, confirme se o endereço é o do workspace (e não o da página inicial da conta) e se o perfil aparece na saída de `databricks auth profiles`.
+
+### 4. Preparar o Unity Catalog e o arquivo CEPEA
+
+O pipeline cria os schemas Bronze, Silver e Gold e os volumes de landing/checkpoints ao iniciar. Antes do upload, crie o catálogo, o schema Bronze e o volume CEPEA no **Databricks SQL Editor** (ou peça a um administrador para fazê-lo):
+
+```sql
+CREATE CATALOG IF NOT EXISTS `agro-soja`;
+CREATE SCHEMA IF NOT EXISTS `agro-soja`.bronze;
+CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing_cepea;
+```
+
+Baixe a planilha XLS oficial do [Indicador de Soja CEPEA/ESALQ — Paranaguá (ID 92)](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92) para sua máquina. Salve-a com `CEPEA` no nome, por exemplo `CEPEA_soja_paranagua.xls`. A planilha não é versionada neste repositório; cada pessoa deve baixá-la diretamente da fonte e carregá-la no próprio workspace.
+
+Envie a planilha pelo terminal, substituindo o caminho local pelo local onde salvou o arquivo:
+
+```bash
+databricks fs mkdir dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada -p agro-soja
+databricks fs cp "/caminho/local/CEPEA_soja_paranagua.xls" dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada/CEPEA_soja_paranagua.xls --overwrite -p agro-soja
+databricks fs ls dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada -p agro-soja
+```
+
+Antes de executar o Job, confira que `entrada/` contém **exatamente um arquivo `.xls`** e que seu nome contém `CEPEA`. O notebook valida o formato, as colunas e a cobertura dos 120 meses (março/2016 a fevereiro/2026); arquiva o original e gera os arquivos JSON para a ingestão. O Job não baixa a planilha nem chama o CEPEA.
+
+### 5. Validar e implantar o Databricks Asset Bundle
+
+Ainda na raiz do repositório, valide a configuração e os caminhos do Bundle:
+
+```bash
+databricks bundle validate -t dev -p agro-soja
+```
+
+Implante os notebooks e crie/atualize o Job no workspace:
+
+```bash
+databricks bundle deploy -t dev -p agro-soja
+```
+
+O target `dev` está configurado em `databricks.yml`. A implantação não executa o pipeline.
+
+### 6. Executar o pipeline completo
+
+```bash
+databricks bundle run lakehouse_agro_soja -t dev -p agro-soja
+```
+
+O Job `lakehouse-agro-soja-pipeline` executa sete tasks: Bronze IBGE, BCB e CEPEA; Silver para cada fonte; e Gold após a conclusão das três tasks Silver. Acompanhe o estado e os logs em **Workflows / Jobs** no workspace Databricks. Ao concluir, as tabelas estarão nos schemas `bronze`, `silver` e `gold` do catálogo `agro-soja`.
+
+Se uma etapa falhar, abra os logs da task no Job. Verifique especialmente permissões no Unity Catalog, autenticação/perfil do CLI, acesso do workspace às APIs IBGE/BCB e a presença de exatamente um `.xls` CEPEA no volume de entrada. O pipeline pode ser executado novamente com os mesmos dados; Bronze/Silver foram implementadas para evitar duplicações em reprocessamentos idênticos.
+
+---
+
 ## 1. Perguntas de Negócio, Resultados e APIs
 
 ### Pergunta de negócio 1 — custo de oportunidade da retenção
@@ -87,7 +189,7 @@ O preço médio mensal mais alto ocorreu em março, novembro e fevereiro em **2 
 
 As frequências são contagens históricas das dez safras, não probabilidades futuras nem recomendação de venda. Se houver empate entre meses extremos, cada mês empatado é contado, portanto as frequências mensais podem somar mais de 100%. Os valores acima foram calculados localmente a partir do XLS fornecido; a execução no workspace ainda é necessária para materializar e conferir as tabelas Gold.
 
-#### Fonte, licença e carga no Databricks
+#### Fonte e licença
 
 A série é uma referência de Paranaguá, não uma cotação local do Rio Grande do Sul. O CEPEA informa que o conteúdo do seu site — incluindo dados — é disponibilizado sob **Creative Commons Atribuição-NãoComercial 4.0 Internacional (CC BY-NC 4.0)**. Consulte a [página de licença do CEPEA](https://www.cepea.org.br/br/licenca-de-uso-de-dados.aspx) e o [resumo oficial da CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.pt-br). Em termos gerais, a licença permite compartilhar e adaptar o material, desde que sejam cumpridas estas condições:
 
@@ -99,29 +201,7 @@ Um repositório GitHub público **não é automaticamente um uso comercial**, ma
 
 **Atribuição sugerida:** `Fonte: CEPEA/ESALQ, Indicador de Soja Paranaguá (ID 92), [série histórica](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92), acesso em AAAA-MM-DD. Dados tratados para médias mensais e safras 2016–2025. Licença CC BY-NC 4.0.`
 
-**Download e ingestão:** baixe a planilha oficial na página do [Indicador de Soja CEPEA/ESALQ — Paranaguá (ID 92), XLS](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92). Antes de executar `bronze_cepea`, envie exatamente um arquivo `.xls` para `/Volumes/agro-soja/bronze/landing_cepea/entrada/`. A planilha fornecida tem `Data` como primeira célula, sem título da série na aba; por isso, mantenha `CEPEA` no nome do arquivo. O notebook valida o formato, as colunas e a cobertura dos 120 meses, arquiva o original por SHA-256 em `paranagua/xls/`, grava JSONs mensais e confere a contagem com a landing. Não é feita chamada HTTP ao CEPEA pelo Job.
-
-Para quem clonar o repositório:
-
-1. No workspace Databricks, crie o catálogo, schema e volume (ou execute os comandos equivalentes na interface):
-
-   ```sql
-   CREATE CATALOG IF NOT EXISTS `agro-soja`;
-   CREATE SCHEMA IF NOT EXISTS `agro-soja`.bronze;
-   CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing_cepea;
-   ```
-
-2. Baixe o XLS do link acima e configure/autentique o Databricks CLI para o workspace.
-3. No terminal local, substitua o caminho de origem pelo local da planilha:
-
-   ```bash
-   databricks fs mkdir dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada
-   databricks fs cp /caminho/local/CEPEA_arquivo_baixado.xls dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada/CEPEA_arquivo_baixado.xls --overwrite
-   databricks fs ls dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada
-   ```
-
-   O perfil do CLI precisa ter permissão de escrita no volume, e `entrada` deve conter exatamente um `.xls` ao iniciar a task.
-4. Implante e execute o Job conforme a [seção de execução](#9-como-implantar-e-executar). As dependências executam Bronze CEPEA → Silver CEPEA → Gold.
+**Download e ingestão:** a planilha XLS oficial do [Indicador de Soja CEPEA/ESALQ — Paranaguá (ID 92)](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92) é fornecida e enviada manualmente por cada pessoa ao próprio volume Databricks; o Job não faz chamada HTTP ao CEPEA. O projeto não redistribui a planilha, que está sujeita à licença indicada acima. As instruções de preparo e upload estão no [passo a passo para clonar e executar](#passo-a-passo-clonar-e-executar-do-zero).
 
 ### APIs escolhidas
 
@@ -352,21 +432,4 @@ Durante a construção e validação do pipeline no Databricks, seis problemas r
 6. **Consulta automatizada ao CEPEA não permitida no workspace Databricks**
    - **Onde travou**: tentativa de obter as cotações do CEPEA diretamente pelo ambiente Databricks, antes da ingestão na Bronze.
    - **Causa**: a consulta via API não pôde ser autorizada/executada a partir do workspace Databricks; por isso, o Job não poderia depender de acesso direto ao serviço.
-   - **Solução**: a planilha Excel oficial `.xls` do indicador Paranaguá (ID 92) foi baixada da página histórica do CEPEA/ESALQ e enviada ao volume `/Volumes/agro-soja/bronze/landing_cepea/entrada/`. O notebook Bronze lê o arquivo enviado, preserva o original, converte as cotações para JSON e confere a contagem de registros. Assim, a execução do Job não precisa chamar a API do CEPEA. As instruções de download e envio estão na seção [Fonte, licença e carga no Databricks](#fonte-licença-e-carga-no-databricks).
-
----
-
-## 9. Como Implantar e Executar
-
-Pré-requisitos: [Databricks CLI](https://docs.databricks.com/dev-tools/cli/index.html) configurado com acesso ao workspace de destino.
-
-```bash
-# 1. Validar o Databricks Asset Bundle
-databricks bundle validate
-
-# 2. Implantar notebooks e definição do Job no target dev
-databricks bundle deploy
-
-# 3. Executar o pipeline completo (Bronze -> Silver -> Gold)
-databricks bundle run lakehouse_agro_soja
-```
+   - **Solução**: a planilha Excel oficial `.xls` do indicador Paranaguá (ID 92) foi baixada da página histórica do CEPEA/ESALQ e enviada ao volume `/Volumes/agro-soja/bronze/landing_cepea/entrada/`. O notebook Bronze lê o arquivo enviado, preserva o original, converte as cotações para JSON e confere a contagem de registros. Assim, a execução do Job não precisa chamar a API do CEPEA. As instruções de download e envio estão no [passo a passo para clonar e executar](#passo-a-passo-clonar-e-executar-do-zero).
