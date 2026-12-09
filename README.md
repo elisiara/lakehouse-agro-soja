@@ -322,7 +322,7 @@ Cada notebook possui uma etapa explícita de reconciliação executada ao final 
 
 ## 8. Onde Travou e Como Foi Resolvido (Troubleshooting)
 
-Durante a construção e validação do pipeline no Databricks, cinco problemas reais bloquearam execuções intermediárias e foram corrigidos no código (rastreáveis no histórico Git):
+Durante a construção e validação do pipeline no Databricks, seis problemas reais bloquearam execuções intermediárias e foram corrigidos no código (rastreáveis no histórico Git):
 
 1. **Respostas inválidas da API BCB SGS quebravam o parse JSON (`7bfd48c`)**
    - **Onde travou**: task `bronze_bcb` (`01_bronze_ingestao.py`).
@@ -348,6 +348,11 @@ Durante a construção e validação do pipeline no Databricks, cinco problemas 
    - **Onde travou**: extração e validação `bronze_ibge` / `silver_ibge`.
    - **Causa**: a API SIDRA espera parâmetros de período e produto na **estrutura do caminho da URL** (`/p/{ano}/c81/2713`), e não como *query params* (`?p=...&c81=...`). Com isso, o servidor ignorava o filtro de ano.
    - **Solução**: parâmetros movidos para o path da URL, adicionada asserção `anos_retornados != {str(ano)}` na extração, filtro `D3C == ano` na Silver e criação de novo checkpoint (`ibge_pam_sidra_pathfix`) para reprocessar os arquivos corrigidos sem apagar a Bronze anterior.
+
+6. **Consulta automatizada ao CEPEA não permitida no workspace Databricks**
+   - **Onde travou**: tentativa de obter as cotações do CEPEA diretamente pelo ambiente Databricks, antes da ingestão na Bronze.
+   - **Causa**: a consulta via API não pôde ser autorizada/executada a partir do workspace Databricks; por isso, o Job não poderia depender de acesso direto ao serviço.
+   - **Solução**: a planilha Excel oficial `.xls` do indicador Paranaguá (ID 92) foi baixada da página histórica do CEPEA/ESALQ e enviada ao volume `/Volumes/agro-soja/bronze/landing_cepea/entrada/`. O notebook Bronze lê o arquivo enviado, preserva o original, converte as cotações para JSON e confere a contagem de registros. Assim, a execução do Job não precisa chamar a API do CEPEA. As instruções de download e envio estão na seção [Fonte, licença e carga no Databricks](#fonte-licença-e-carga-no-databricks).
 
 ---
 
