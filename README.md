@@ -1,6 +1,6 @@
 # lakehouse-agro-soja
 
-Pipeline Lakehouse no Databricks (**Landing → Bronze → Silver → Gold**) implementado com **Databricks Asset Bundles (DAB)**, **Auto Loader** e **Delta Lake** para cruzar dados públicos da produção agrícola de soja (**IBGE SIDRA / PAM**) com séries macroeconômicas (**Banco Central do Brasil / SGS**).
+Pipeline Lakehouse no Databricks (**Landing → Bronze → Silver → Gold**) implementado com **Databricks Asset Bundles (DAB)**, **Auto Loader** e **Delta Lake** para cruzar produção de soja (**IBGE SIDRA / PAM**), séries macroeconômicas (**Banco Central do Brasil / SGS**) e preços diários de comercialização (**CEPEA/ESALQ**).
 
 ---
 
@@ -40,12 +40,98 @@ O indicador de retenção usa a PTAX como **proxy cambial**, mantendo constante 
 
 O score varia de 0 a 1 e combina igualmente o percentil da PTAX relativa (maior é melhor) e a média dos percentis inversos das taxas efetivas Selic/CDI (menores custos são melhores). As 10 safras tiveram dados macro completos para os meses listados. Os números acima foram recalculados a partir das APIs públicas do IBGE/BCB aplicando o calendário e as regras do projeto; a execução no workspace Databricks ainda precisa ser feita para confirmar as tabelas Gold no ambiente.
 
+O notebook `03_gold.py` também gera gráficos Matplotlib do calendário de colheita, receita por hectare na safra mais recente, score sazonal por região e indicadores macro mensais da safra mais recente. Para retenção, um painel combina: (1) a evolução anual do ganho cambial médio, a média do maior custo acumulado entre Selic e CDI em cada janela e a porcentagem de janelas que superaram ambas; (2) a frequência acumulada por UF, com percentual e contagem positiva/avaliada; e (3) um mapa de calor UF × safra, com os percentuais escritos nas células. No mapa, cinza significa que não há janela comparável.
+
+No score sazonal, verde destaca o mês de maior score da região, vermelho o menor e azul os meses intermediários. O score (0–1) é um ranking relativo entre os meses abrangidos pelo calendário de colheita da região — não é percentual, probabilidade ou retorno garantido. O gráfico macro mensal apresenta apenas a safra mais recente: barras verdes representam PTAX acima da média anual e vermelhas abaixo; a linha representa o maior custo mensal entre Selic e CDI. Os valores aparecem nos gráficos para facilitar a leitura, e as taxas Selic/CDI individuais continuam disponíveis nas tabelas Gold. Esses gráficos são indicadores macroeconômicos/proxies, não medidas de lucro real. Cada gráfico coleta no driver somente resultados pequenos já agregados na Gold.
+
+### Pergunta de negócio 3 — janelas de comercialização da soja
+> **Em quais meses e quadrantes da safra (março–fevereiro) o preço CEPEA da saca de 60 kg apareceu repetidamente entre os mais altos ou mais baixos, e qual payoff médio foi observado em cada janela nas safras 2016–2025?**
+
+#### Como a análise responde
+
+O Job usa o indicador CEPEA/ESALQ **Paranaguá (ID 92)**. A Silver guarda uma cotação diária em R$/saca de 60 kg. Na Gold, cada mês é representado pela média de suas cotações diárias; para classificar meses extremos e calcular os payoffs, entram somente safras com os 12 meses cotados.
+
+O ano da safra é o ano em que março começa: a safra 2016 vai de março/2016 a fevereiro/2017 e a safra 2025 vai de março/2025 a fevereiro/2026. Os quadrantes seguem as imagens: **P1 março–junho, P2 julho–outubro, P3 novembro–dezembro e P4 janeiro–fevereiro**. O payoff de cada quadrante compara seu preço médio com a média dos 12 preços médios mensais daquela safra:
+
+`payoff (%) = (preço médio do quadrante / preço médio dos 12 meses da safra − 1) × 100`
+
+#### Resposta calculada para 2016–2025
+
+A planilha fornecida contém **2.494 cotações diárias**, cobre os **120 meses** das dez safras e registra preços de **R$ 64,25 a R$ 207,14** por saca. O menor e o maior preço médio mensal foram **R$ 65,82** e **R$ 199,60**. Não foram observados preços diários iguais a zero ou negativos no período.
+
+O preço médio mensal mais alto ocorreu em março, novembro e fevereiro em **2 das 10 safras (20%)** cada. Fevereiro foi o mês mais barato em **4 safras (40%)**. A tabela mostra a frequência histórica de cada mês ter sido o mais caro ou o mais barato da respectiva safra:
+
+| Mês da safra | Safras em que foi o mais caro | Safras em que foi o mais barato |
+| :--- | ---: | ---: |
+| Março | 2 (20%) | 2 (20%) |
+| Abril | 0 (0%) | 2 (20%) |
+| Maio | 0 (0%) | 0 (0%) |
+| Junho | 1 (10%) | 1 (10%) |
+| Julho | 0 (0%) | 0 (0%) |
+| Agosto | 0 (0%) | 0 (0%) |
+| Setembro | 1 (10%) | 0 (0%) |
+| Outubro | 0 (0%) | 0 (0%) |
+| Novembro | 2 (20%) | 0 (0%) |
+| Dezembro | 1 (10%) | 0 (0%) |
+| Janeiro | 1 (10%) | 1 (10%) |
+| Fevereiro | 2 (20%) | 4 (40%) |
+
+| Quadrante | Preço médio (R$/saca) | Payoff médio vs. safra | Safras com payoff positivo | Safras com mês mais caro | Safras com mês mais barato |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| P1 (mar–jun) | 119,48 | −2,92% | 30% | 30% | 50% |
+| P2 (jul–out) | 124,57 | +1,63% | 80% | 10% | 0% |
+| P3 (nov–dez) | 126,35 | +2,95% | 60% | 30% | 0% |
+| P4 (jan–fev) | 122,64 | −0,36% | 40% | 30% | 50% |
+
+**Leitura do resultado:** P3 teve o maior preço médio e o maior payoff médio (+2,95%). P2 teve a maior frequência de payoff positivo (8 em 10 safras). P1 e P4 concentraram os meses mais baratos (5 em 10 safras cada); P2 e P3 não contiveram o mês mais barato em nenhuma das safras avaliadas. Assim, os dados históricos indicam maior exposição a preços baixos em P1/P4 e resultados médios mais favoráveis em P2/P3, sem garantir o comportamento de safras futuras.
+
+As frequências são contagens históricas das dez safras, não probabilidades futuras nem recomendação de venda. Se houver empate entre meses extremos, cada mês empatado é contado, portanto as frequências mensais podem somar mais de 100%. Os valores acima foram calculados localmente a partir do XLS fornecido; a execução no workspace ainda é necessária para materializar e conferir as tabelas Gold.
+
+#### Fonte, licença e carga no Databricks
+
+A série é uma referência de Paranaguá, não uma cotação local do Rio Grande do Sul. O CEPEA informa que o conteúdo do seu site — incluindo dados — é disponibilizado sob **Creative Commons Atribuição-NãoComercial 4.0 Internacional (CC BY-NC 4.0)**. Consulte a [página de licença do CEPEA](https://www.cepea.org.br/br/licenca-de-uso-de-dados.aspx) e o [resumo oficial da CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.pt-br). Em termos gerais, a licença permite compartilhar e adaptar o material, desde que sejam cumpridas estas condições:
+
+- **Atribuição:** creditar CEPEA/ESALQ e o indicador, incluir links para a fonte e para a licença, e indicar as alterações feitas (por exemplo, conversão para JSON, médias mensais e classificação por safra).
+- **Não comercial:** não usar o material com finalidade principalmente dirigida a vantagem comercial ou compensação monetária. O CEPEA informa que usos comerciais dependem de autorização expressa.
+- **Sem endosso ou restrições adicionais:** não sugerir que CEPEA/ESALQ apoia o projeto e não aplicar termos ou medidas técnicas que impeçam terceiros de exercer direitos concedidos pela licença.
+
+Um repositório GitHub público **não é automaticamente um uso comercial**, mas publicar o XLS nele é redistribuir uma cópia dos dados e continua sujeito à licença. Para evitar distribuição inadvertida, este projeto não versiona a planilha: cada pessoa a baixa e envia ao próprio Volume Databricks. Se o projeto for usado por uma empresa, integrado a produto/serviço comercial ou distribuído para obter vantagem comercial, confirme o enquadramento com o CEPEA e obtenha autorização quando necessário. Esta documentação não é aconselhamento jurídico; a licença completa prevalece.
+
+**Atribuição sugerida:** `Fonte: CEPEA/ESALQ, Indicador de Soja Paranaguá (ID 92), [série histórica](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92), acesso em AAAA-MM-DD. Dados tratados para médias mensais e safras 2016–2025. Licença CC BY-NC 4.0.`
+
+**Download e ingestão:** baixe a planilha oficial na página do [Indicador de Soja CEPEA/ESALQ — Paranaguá (ID 92), XLS](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92). Antes de executar `bronze_cepea`, envie exatamente um arquivo `.xls` para `/Volumes/agro-soja/bronze/landing_cepea/entrada/`. A planilha fornecida tem `Data` como primeira célula, sem título da série na aba; por isso, mantenha `CEPEA` no nome do arquivo. O notebook valida o formato, as colunas e a cobertura dos 120 meses, arquiva o original por SHA-256 em `paranagua/xls/`, grava JSONs mensais e confere a contagem com a landing. Não é feita chamada HTTP ao CEPEA pelo Job.
+
+Para quem clonar o repositório:
+
+1. No workspace Databricks, crie o catálogo, schema e volume (ou execute os comandos equivalentes na interface):
+
+   ```sql
+   CREATE CATALOG IF NOT EXISTS `agro-soja`;
+   CREATE SCHEMA IF NOT EXISTS `agro-soja`.bronze;
+   CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing_cepea;
+   ```
+
+2. Baixe o XLS do link acima e configure/autentique o Databricks CLI para o workspace.
+3. No terminal local, substitua o caminho de origem pelo local da planilha:
+
+   ```bash
+   databricks fs mkdir dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada
+   databricks fs cp /caminho/local/CEPEA_arquivo_baixado.xls dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada/CEPEA_arquivo_baixado.xls --overwrite
+   databricks fs ls dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada
+   ```
+
+   O perfil do CLI precisa ter permissão de escrita no volume, e `entrada` deve conter exatamente um `.xls` ao iniciar a task.
+4. Implante e execute o Job conforme a [seção de execução](#9-como-implantar-e-executar). As dependências executam Bronze CEPEA → Silver CEPEA → Gold.
+
 ### APIs escolhidas
 
 | Fonte | API / Endpoint | Escopo e parâmetros | Granularidade na origem |
 | :--- | :--- | :--- | :--- |
 | **IBGE SIDRA (PAM)** | `https://apisidra.ibge.gov.br/values/t/1612/n3/all/v/214,215,216,112/p/{ano}/c81/2713` | Tabela **1612** (Lavouras Temporárias), `n3/all` (todas as UFs), `c81/2713` (Soja em grão), anos `2016` a `2025` (10 anos, intervalo inclusivo), variáveis:<br>• `214`: Quantidade produzida (t)<br>• `215`: Valor da produção (mil R$)<br>• `216`: Área colhida (ha)<br>• `112`: Rendimento médio (kg/ha) | 1 registro JSON por `(UF, variável, ano)` + 1 registro inicial de cabeçalho |
 | **BCB SGS** | `https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series_id}/dados` | Séries diárias em fatias mensais (anos `2016` a `2025`, 10 anos, intervalo inclusivo; meses `1` a `12`, `formato=json`):<br>• `11`: Taxa **Selic**<br>• `12`: Taxa **CDI**<br>• `10813`: **PTAX venda** | 1 registro JSON por `(series_id, data)` |
+| **CEPEA/ESALQ** | [Série histórica da soja — `id=92`](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92) | XLS oficial do indicador **Paranaguá**, enviado manualmente ao volume de entrada. O filtro inclui cotações de março/2016 a fevereiro/2026, formando as safras 2016–2025. O original é arquivado na landing e convertido em JSON diário para o Auto Loader. | 1 cotação diária em R$/saca de 60 kg (com coluna auxiliar em US$) |
+
+> **Nota:** a série CEPEA é fornecida em planilha XLS, não em API JSON. O notebook instala `xlrd==2.0.1` quando ausente, e a task do Job também declara essa dependência. A página do indicador informa que os valores são por saca de 60 kg e aponta a licença CC BY-NC 4.0.
 
 ---
 
@@ -55,25 +141,30 @@ O score varia de 0 a 1 e combina igualmente o percentil da PTAX relativa (maior 
 
 - **Catálogo**: `` `agro-soja` ``
 - **Schemas**: `bronze`, `silver`, `gold`
-- **Volumes (Bronze)**: `landing_ibge`, `landing_bcb`, `checkpoints`
+- **Volumes (Bronze)**: `landing_ibge`, `landing_bcb`, `landing_cepea`, `checkpoints`
 
 ```text
-APIs Públicas (IBGE SIDRA & BCB SGS)
+Fontes públicas (IBGE SIDRA, BCB SGS & CEPEA/ESALQ)
   │
   ▼  [01_bronze_ingestao.py] Extração HTTP com retry/backoff + caminho determinístico
-Volumes Landing (JSON bruto)
+Volumes Landing (XLS fornecido + JSON bruto)
   ├── /Volumes/agro-soja/bronze/landing_ibge/ibge_pam/ano={ano}/mes=01.json
-  └── /Volumes/agro-soja/bronze/landing_bcb/bcb_sgs/series_id={id}/ano={ano}/mes={mm}.json
+  ├── /Volumes/agro-soja/bronze/landing_bcb/bcb_sgs/series_id={id}/ano={ano}/mes={mm}.json
+  ├── /Volumes/agro-soja/bronze/landing_cepea/entrada/{arquivo}.xls
+  ├── /Volumes/agro-soja/bronze/landing_cepea/paranagua/xls/cepea_soja_paranagua_{sha256}.xls
+  └── /Volumes/agro-soja/bronze/landing_cepea/paranagua/json/ano={ano}/mes={mm}/cepea_soja_{sha256}.json
   │
   ▼  Auto Loader (cloudFiles, availableNow=True, checkpoint separado por fonte)
 Camada Bronze (Delta, append-only com metadados de rastreabilidade)
   ├── `agro-soja`.bronze.ibge_pam_soja_raw
-  └── `agro-soja`.bronze.bcb_sgs_raw
+  ├── `agro-soja`.bronze.bcb_sgs_raw
+  └── `agro-soja`.bronze.cepea_soja_paranagua_raw
   │
   ▼  [02_silver.py] Escopo, tipagem, Data Quality, deduplicação e MERGE por chave + versão
 Camada Silver (Delta, contrato explícito e histórico versionado)
   ├── `agro-soja`.silver.ibge_pam_soja
-  └── `agro-soja`.silver.bcb_sgs
+  ├── `agro-soja`.silver.bcb_sgs
+  └── `agro-soja`.silver.cepea_soja_paranagua
   │
   ▼  [03_gold.py] Dimensão auxiliar de colheita + agregações e KPIs analíticos
 Camada Gold (Delta, pronta para consumo analítico / BI)
@@ -81,26 +172,32 @@ Camada Gold (Delta, pronta para consumo analítico / BI)
   ├── `agro-soja`.gold.kpi_receita_por_hectare_safra
   ├── `agro-soja`.gold.kpi_custo_oportunidade_retencao
   ├── `agro-soja`.gold.kpi_janela_colheita_uf_ano_mes
-  └── `agro-soja`.gold.kpi_sazonalidade_regional
+  ├── `agro-soja`.gold.kpi_sazonalidade_regional
+  ├── `agro-soja`.gold.kpi_comercializacao_soja_mensal
+  ├── `agro-soja`.gold.kpi_janela_comercializacao_soja
+  ├── `agro-soja`.gold.kpi_payoff_comercializacao_por_safra
+  └── `agro-soja`.gold.kpi_payoff_comercializacao_quadrante
 ```
 
 ### Orquestração no Databricks (`databricks.yml`)
 
-O bundle define o Job **`lakehouse-agro-soja-pipeline`** com 5 tasks interdependentes:
+O bundle define o Job **`lakehouse-agro-soja-pipeline`** com 7 tasks interdependentes:
 
 ```text
-bronze_ibge ──▶ silver_ibge ──┐
-                              ├──▶ gold
-bronze_bcb  ──▶ silver_bcb  ──┘
+bronze_ibge  ──▶ silver_ibge  ──┐
+bronze_bcb   ──▶ silver_bcb   ──┼──▶ gold
+bronze_cepea ──▶ silver_cepea ──┘
 ```
 
 | Task | Notebook | Parâmetros principais |
 | :--- | :--- | :--- |
 | `bronze_ibge` | `notebooks/01_bronze_ingestao.py` | `fonte=ibge`, `ano_inicio=2016`, `ano_fim=2025`, `extrair=sim` |
 | `bronze_bcb` | `notebooks/01_bronze_ingestao.py` | `fonte=bcb`, `ano_inicio=2016`, `ano_fim=2025`, `mes_inicio=1`, `mes_fim=12`, `extrair=sim` |
+| `bronze_cepea` | `notebooks/01_bronze_ingestao.py` | `fonte=cepea`, safras `2016`–`2025` (preços até fev/2026), XLS previamente enviado ao volume; dependência `xlrd==2.0.1` |
 | `silver_ibge` | `notebooks/02_silver.py` | `fonte=ibge` |
 | `silver_bcb` | `notebooks/02_silver.py` | `fonte=bcb` |
-| `gold` | `notebooks/03_gold.py` | — |
+| `silver_cepea` | `notebooks/02_silver.py` | `fonte=cepea` |
+| `gold` | `notebooks/03_gold.py` | aguarda as três tasks Silver |
 
 ---
 
@@ -110,23 +207,31 @@ bronze_bcb  ──▶ silver_bcb  ──┘
 | :--- | :--- | :--- | :--- | :--- |
 | **Bronze IBGE**<br>`ibge_pam_soja_raw` | 1 linha por item do array JSON da API SIDRA | N/A (append bruto) | `_ingested_at`, `_source_file` (`_metadata.file_path`) | Preserva fielmente a resposta da API, **incluindo** a linha inicial de rótulos de colunas enviada pelo SIDRA. |
 | **Bronze BCB**<br>`bcb_sgs_raw` | 1 linha por registro diário JSON do SGS | N/A (append bruto) | `_ingested_at`, `_source_file` (`_metadata.file_path`) | Preserva todos os campos brutos particionados por `series_id,ano,mes`. |
+| **Bronze CEPEA**<br>`cepea_soja_paranagua_raw` | 1 linha por cotação diária convertida do XLS histórico | N/A (append bruto) | `_ingested_at`, `_source_file`; arquivos versionados por hash do conteúdo | Lê um único XLS enviado a `landing_cepea/entrada`, preserva o original em `paranagua/xls` e registra JSONs de cotações em BRL/USD particionados por ano/mês. Confere a contagem da planilha contra a landing e permite reprocessar revisões. |
 | **Silver IBGE**<br>`ibge_pam_soja` | **1 linha por UF e ano-safra** (métricas pivotadas em colunas) | `(codigo_uf, ano_safra)` | `_source_version`: `SHA-256` de `codigo_uf \| ano_safra \| quantidade_ton \| valor_producao_mil_reais \| area_colhida_ha \| rendimento_kg_ha` | • **Filtro de escopo**: exige `D1C` (`^\d+$`), `D2C` (`^\d+$`), `D3C` (`^\d{4}$`) e `D3C == ano` da partição, descartando o cabeçalho do SIDRA e anos divergentes.<br>• **Marcadores da PAM**: `-` e `--` viram `0`; demais strings passam por `try_cast` com vírgula substituída por ponto (marcadores como `..` viram `NULL`, são contabilizados e removidos se afetarem métricas obrigatórias).<br>• **Enriquecimento**: mapeia `codigo_uf` → `uf_sigla` (27 UFs). |
 | **Silver BCB**<br>`bcb_sgs` | **1 linha por série SGS e data** | `(series_id, data_referencia)` | `_source_version`: `SHA-256` de `series_id \| data_referencia \| valor` | Converte `data` (`dd/MM/yyyy` → `DATE`) e `valor` (`DECIMAL(18,6)`), adicionando `serie_nome` (`selic`, `cdi`, `ptax_venda`). |
+| **Silver CEPEA**<br>`cepea_soja_paranagua` | **1 linha por indicador e data** | `(indicador, data_referencia)` | `_source_version`: `SHA-256` de data, indicador e preços | Schema explícito e comentários por coluna. Converte data, preços e timestamp; conta chaves/preços/timestamps inválidos e datas futuras. Em datas repetidas mantém a captura mais recente. Valores negativos são preservados (não são tratados como inválidos por sinal). |
 | **Gold Dimensão**<br>`dim_calendario_colheita_soja` | **1 linha por UF produtora** | `uf` | Tabela auxiliar estática (`INSERT OVERWRITE`) | Cobre **21 UFs** com janela regional de colheita (`mes_inicio_colheita`, `mes_pico_colheita`, `mes_fim_janela_regular`). UFs sem produção regular mapeada não entram no inner join da Gold. |
 | **Gold KPI Safra**<br>`kpi_receita_por_hectare_safra` | **1 linha por UF e ano-safra** (dentro das 21 UFs do calendário) | `(codigo_uf, ano_safra)` | Derivada da Silver + Dimensão | Calcula `receita_bruta_r_hA` e `receita_bruta_usd_hA` cruzando o valor da produção por hectare com a média mensal de **PTAX, Selic e CDI no mês de pico da colheita** da respectiva UF. |
 | **Gold Retenção**<br>`kpi_custo_oportunidade_retencao` | **1 linha por UF, ano-safra e mês após o pico**, até o fim da janela regular | `(codigo_uf, ano_safra, mes_avaliacao)` | Derivada da Silver + Dimensão + séries diárias do BCB | Compara a valorização cambial da PTAX média mensal (assumindo preço USD/t constante, derivado da PAM anual) com o custo de oportunidade acumulado por composição das taxas diárias Selic e CDI, já expressas em porcentagem ao dia. Expõe ganhos, custos, saldos por tonelada e flags `supera_selic`, `supera_cdi` e `supera_selic_e_cdi`. Taxas ausentes não são tratadas como resultado positivo ou negativo. |
 | **Gold Janela de colheita**<br>`kpi_janela_colheita_uf_ano_mes` | **1 linha por UF, ano-safra e mês** na janela regular de colheita | `(codigo_uf, ano_safra, mes)` | Derivada da Silver + Dimensão + séries diárias do BCB | Expõe a PTAX mensal relativa à média anual do ano-safra e as taxas efetivas mensais Selic/CDI, além da cobertura em observações diárias. Selic/CDI são compostas diretamente a partir dos percentuais diários observados no SGS. |
 | **Gold Sazonalidade**<br>`kpi_sazonalidade_regional` | **1 linha por região e mês** que pertença ao calendário de colheita | `(regiao, mes)` | Agregação histórica de `kpi_janela_colheita_uf_ano_mes` | Resume a variação relativa da PTAX e os custos efetivos mensais nas safras disponíveis. `score_favorabilidade` combina igualmente o percentil de câmbio (maior é melhor) e a média dos percentis inversos de Selic/CDI (menores custos são melhores); `classificacao_janela` identifica os meses de maior e menor score. A produção anual não é replicada nem atribuída artificialmente aos meses. |
+| **Gold Comercialização mensal**<br>`kpi_comercializacao_soja_mensal` | **1 linha por safra e mês** no ciclo março–fevereiro | `(ano_safra, mes)` | Agregação diária mensal de `silver.cepea_soja_paranagua` | Mantém média mensal, mínima/máxima diária, cobertura de 12 meses e payoff relativo. Só marca maiores/menores preços quando a safra está completa; empates são preservados. |
+| **Gold Janelas comerciais**<br>`kpi_janela_comercializacao_soja` | **1 linha por mês do ano agrícola** | `mes` | Frequência em safras com 12 meses cotados | Reporta preço médio histórico e frequência com que o mês ficou entre os mais caros/mais baratos. |
+| **Gold Payoff por safra**<br>`kpi_payoff_comercializacao_por_safra` | **1 linha por safra e quadrante P1–P4** | `(ano_safra, quadrante)` | Agregação de meses completos | Calcula média do quadrante contra média de todos os meses da safra e registra se ele contém o mês de maior/menor preço. |
+| **Gold Payoff agregado**<br>`kpi_payoff_comercializacao_quadrante` | **1 linha por quadrante P1–P4** | `quadrante` | Agregação das safras completas | Resume payoff médio, frequência de payoff positivo e frequência histórica de conter o mês de maior (acerto) ou menor preço (erro). |
 
 ### Convenção de particionamento na Landing
 - **IBGE**: o dado da PAM é anual; para manter o layout padronizado por ano/mês na landing, utiliza-se `mes=01.json` como fatia anual determinística (`ano={ano}/mes=01.json`).
 - **BCB**: extraído em fatias mensais (`series_id={series_id}/ano={ano}/mes={mes:02d}.json`) para evitar timeouts e permitir reprocessamento granular.
+- **CEPEA Paranaguá**: o XLS completo é preservado em `landing_cepea/paranagua/xls`; JSONs mensais com hash do conteúdo vão para `landing_cepea/paranagua/json/ano={ano}/mes={mes}`. O hash evita duplicação de snapshots idênticos e permite reingestão quando o CEPEA revisa valores.
+- **Entrada CEPEA**: envie exatamente um arquivo `.xls` para `landing_cepea/entrada/` antes de iniciar `bronze_cepea`; o Job não acessa o site CEPEA.
 
 ---
 
 ## 4. Regras de Data Quality (Silver)
 
-O notebook [02_silver.py](notebooks/02_silver.py) avalia explicitamente 4 categorias de violação antes do `MERGE`, imprime as contagens no log de execução e aplica o tratamento definido abaixo:
+O notebook [02_silver.py](notebooks/02_silver.py) avalia regras de escopo e qualidade antes do `MERGE`, imprime a contagem de linhas que violam cada regra e aplica o tratamento definido abaixo. No CEPEA, o escopo Bronze/Gold é março/2016–fevereiro/2026; negativos não são rejeitados por sinal.
 
 ### IBGE (`silver_ibge`)
 *(Pré-filtro de escopo: linhas de cabeçalho do SIDRA, códigos não numéricos ou ano divergente da partição são descartados antes do pivot e reportados em `Escopo IBGE`.)*
@@ -147,6 +252,19 @@ O notebook [02_silver.py](notebooks/02_silver.py) avalia explicitamente 4 catego
 | **Valor fora do intervalo plausível** | `valor IS NULL`; para PTAX (`10813`) fora de `[0.01, 100]`; para Selic/CDI (`11`, `12`) fora de `[-1, 100]` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_bcb]` |
 | **Data futura** | `data_referencia > current_date()` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_bcb]` |
 
+### CEPEA/ESALQ Paranaguá (`silver_cepea_paranagua`)
+
+| Regra | Condição verificada no notebook | Ação aplicada | Linhas violadas (última execução) |
+| :--- | :--- | :--- | :--- |
+| **Fora do escopo** | Data anterior a `2016-03-01`, posterior a `2026-02-28` ou não convertível para DATE | **Excluída** da Silver; total Bronze, dentro e fora do período são impressos | `[Preencher com log da task silver_cepea]` |
+| **Chave nula** | `data_referencia IS NULL OR indicador IS NULL` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_cepea]` |
+| **Chave repetida** | Mais de 1 snapshot para `(indicador, data_referencia)` | Conta todas as linhas das chaves repetidas; mantém o `capturado_em` mais recente e faz `MERGE` pela chave | `[Preencher com log da task silver_cepea]` |
+| **Preço BRL não convertível** | `try_cast(valor_brl_saca60kg AS DECIMAL(18,2)) IS NULL` | **Excluída** antes do `MERGE`; zero e números negativos não são rejeitados por sinal | `[Preencher com log da task silver_cepea]` |
+| **Captura inválida** | `try_cast(capturado_em AS TIMESTAMP) IS NULL` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_cepea]` |
+| **Data futura** | `data_referencia > current_date()` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_cepea]` |
+
+No XLS anexado, o recorte contém 2.494 datas cotadas (março/2016–fevereiro/2026), preços de R$ 64,25 a R$ 207,14 e nenhum zero ou negativo. A Silver imprime a distribuição observada do Bronze novamente; não aplica regra de positividade, para não descartar valores negativos numéricos válidos.
+
 > **Falhas estruturais**: erros de requisição não recuperáveis após 5 tentativas ou falhas de schema/contrato interrompem a task e falham o Job.
 
 ---
@@ -154,13 +272,14 @@ O notebook [02_silver.py](notebooks/02_silver.py) avalia explicitamente 4 catego
 ## 5. Idempotência (Bronze e Silver)
 
 ### Como a idempotência é garantida
-1. **Landing determinística**: cada fatia grava sempre no mesmo caminho (`ano={ano}/mes=01.json` ou `series_id={id}/ano={ano}/mes={mm}.json`), evitando acúmulo de arquivos duplicados.
+1. **Landing determinística/versionada**: IBGE e BCB gravam suas fatias nos caminhos determinísticos; CEPEA salva o XLS e snapshots JSON com SHA-256 do conteúdo mensal, sem criar um novo arquivo para snapshots idênticos.
 2. **Auto Loader com checkpoints dedicados**:
    - IBGE: `/Volumes/agro-soja/bronze/checkpoints/ibge_pam_sidra_pathfix`
    - BCB: `/Volumes/agro-soja/bronze/checkpoints/bcb_sgs`
+   - CEPEA Paranaguá: `/Volumes/agro-soja/bronze/checkpoints/cepea_soja_paranagua`
    - Em uma segunda execução sem arquivos novos/alterados, `carregar_bronze()` registra `idempotencia: linhas_novas=0`.
 3. **Silver com `MERGE INTO` condicional por `_source_version`**:
-   - O `MERGE` casa pela chave lógica (`codigo_uf + ano_safra` ou `series_id + data_referencia`) e só executa `UPDATE SET *` quando `t._source_version <> s._source_version`.
+   - O `MERGE` casa pela chave lógica (`codigo_uf + ano_safra`, `series_id + data_referencia` ou `indicador + data_referencia` CEPEA) e só executa `UPDATE SET *` quando `t._source_version <> s._source_version`.
    - Em uma segunda execução sobre os mesmos dados, nenhuma linha é inserida ou atualizada (`0` linhas mexidas).
 
 ### Evidência da segunda execução (Idempotência)
@@ -185,9 +304,9 @@ Cada notebook possui uma etapa explícita de reconciliação executada ao final 
 
 | Conferência | O que é comparado no código | Resultado observado |
 | :--- | :--- | :--- |
-| **Landing vs API** (`01_bronze_ingestao.py`) | Total de registros retornados por `extrair_ibge()` / `extrair_bcb()` vs soma dos registros lidos dos arquivos JSON na landing (`conferir_landing()`, descontando o cabeçalho no IBGE). | • IBGE: API = `[X]` \| Landing = `[X]`<br>• BCB: API = `[Y]` \| Landing = `[Y]` |
-| **Silver vs Bronze** (`02_silver.py`) | Quantidade de chaves distintas válidas após filtro de escopo (`bronze_chaves`) vs contagem de linhas na tabela Silver (`silver_linhas`), considerando as exclusões de DQ. | • IBGE: `bronze_chaves=[X]`, `silver_linhas=[X]`<br>• BCB: `bronze_chaves=[Y]`, `silver_linhas=[Y]` |
-| **Gold vs Silver** (`03_gold.py`) | Soma de `valor_producao_mil_reais * 1000` e contagem de linhas em `silver.ibge_pam_soja` vs soma de `receita_bruta_r_hA * area_colhida_ha` e contagem de linhas em `gold.kpi_receita_por_hectare_safra` *(respeitando arredondamento a 2 casas em `receita_bruta_r_hA` e o escopo das 21 UFs do calendário)*. | • Silver valor: `[X]`, linhas=`[N]`<br>• Gold valor: `[Y]`, linhas=`[M]` |
+| **Landing vs fonte** (`01_bronze_ingestao.py`) | Contagem retornada pelas APIs IBGE/BCB ou quantidade de observações lidas do XLS CEPEA vs soma dos registros JSON da fatia atual na landing (`conferir_landing()`, descontando o cabeçalho SIDRA). Divergência falha a task. | • IBGE: API = `[X]` \| Landing = `[X]`<br>• BCB: API = `[Y]` \| Landing = `[Y]`<br>• CEPEA: XLS = `[Z]` \| JSONs Landing = `[Z]` |
+| **Silver vs Bronze** (`02_silver.py`) | Quantidade de chaves distintas válidas após filtro de escopo (`bronze_chaves`) vs contagem de linhas na tabela Silver (`silver_linhas`), considerando as exclusões de DQ. | • IBGE: `bronze_chaves=[X]`, `silver_linhas=[X]`<br>• BCB: `bronze_chaves=[Y]`, `silver_linhas=[Y]`<br>• CEPEA: `bronze_chaves=[Z]`, `silver_linhas=[Z]` |
+| **Gold vs Silver** (`03_gold.py`) | Para IBGE, soma e contagem da receita na Silver e KPI Gold (arredondamento e escopo das 21 UFs documentados). Para CEPEA, soma dos preços diários e número de cotações Silver contra a soma mensal não arredondada e a contagem Gold. Divergência CEPEA falha a task. | • IBGE: Silver=`[X]`, `[N]` linhas \| Gold=`[Y]`, `[M]` linhas<br>• CEPEA: Silver=`[S]`, `[N]` cotações \| Gold=`[G]`, `[M]` cotações |
 
 ---
 
@@ -195,7 +314,7 @@ Cada notebook possui uma etapa explícita de reconciliação executada ao final 
 
 > **Print do Job `lakehouse-agro-soja-pipeline`**:
 >
-> *Adicione a captura de tela do Databricks Workflows (com as 5 tasks verdes: `bronze_ibge`, `bronze_bcb`, `silver_ibge`, `silver_bcb`, `gold`) em `docs/job-run-sucesso.png` e descomente a linha abaixo:*
+> *Adicione a captura de tela do Databricks Workflows (com as 7 tasks verdes: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea`, `gold`) em `docs/job-run-sucesso.png` e descomente a linha abaixo:*
 >
 > `![Execução bem-sucedida do Job lakehouse-agro-soja-pipeline](docs/job-run-sucesso.png)`
 

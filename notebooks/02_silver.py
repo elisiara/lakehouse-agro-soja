@@ -35,13 +35,26 @@
 # MAGIC )
 # MAGIC USING DELTA
 # MAGIC COMMENT 'SGS do Banco Central por série e data';
+# MAGIC
+# MAGIC CREATE TABLE IF NOT EXISTS `agro-soja`.silver.cepea_soja_paranagua (
+# MAGIC   data_referencia DATE COMMENT 'Data da cotação diária CEPEA/ESALQ Paranaguá; chave do grão',
+# MAGIC   indicador STRING COMMENT 'Indicador CEPEA/ESALQ Paranaguá (série histórica ID 92)',
+# MAGIC   valor_brl_saca60kg DECIMAL(18,2) COMMENT 'Preço à vista observado em reais por saca de 60 kg',
+# MAGIC   valor_usd_saca60kg DECIMAL(18,2) COMMENT 'Preço à vista observado em dólares por saca de 60 kg',
+# MAGIC   capturado_em TIMESTAMP COMMENT 'Instante UTC da captura da planilha CEPEA',
+# MAGIC   _source_version STRING COMMENT 'SHA-256 dos valores de data, indicador e preço',
+# MAGIC   _ingested_at TIMESTAMP COMMENT 'Timestamp da ingestão Bronze',
+# MAGIC   _source_file STRING COMMENT 'Caminho do snapshot JSON Bronze de origem'
+# MAGIC )
+# MAGIC USING DELTA
+# MAGIC COMMENT 'Grão: uma cotação diária do indicador CEPEA/ESALQ Paranaguá por data, em R$/US$ por saca de 60 kg';
 
 # COMMAND ----------
 
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
-dbutils.widgets.dropdown("fonte", "ibge", ["ibge", "bcb"])
+dbutils.widgets.dropdown("fonte", "ibge", ["ibge", "bcb", "cepea"])
 FONTE = dbutils.widgets.get("fonte")
 
 # COMMAND ----------
@@ -235,7 +248,148 @@ def silver_bcb():
     print(f"conferência Silver/Bronze: bronze_chaves={total_bronze}, silver_linhas={total_silver}")
 
 
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Silver CEPEA/ESALQ Paranaguá (ID 92)
+# MAGIC **Grão:** `(indicador, data_referencia)`, uma observação diária em R$/saca de 60 kg. O escopo inclui as safras 2016–2025: `2016-03-01` a `2026-02-28`; a contagem Bronze dentro e fora do período é impressa antes da DQ.
+# MAGIC **Inspeção da fonte (09/12/2026):** o XLS oficial respondeu HTTP 200; no período havia 2.494 datas, preços entre R$ 64,25 e R$ 207,14, sem zeros ou negativos. A execução calcula e imprime novamente mínimo, máximo, zeros e negativos a partir do Bronze.
+# MAGIC **Decisões de DQ:** conta chaves nulas, preços BRL não convertíveis, capturas não convertíveis, datas futuras e linhas de chaves repetidas. Registros fora do escopo ou com chave/preço BRL/captura inválidos ou data futura ficam fora da Silver; para duplicatas válidas, mantém-se a captura mais recente. **Não existe filtro de preço positivo**: valores negativos e zero são preservados se forem numéricos. As violações são contadas no log antes das exclusões/deduplicação.
+# MAGIC O `MERGE` usa indicador + data e só atualiza quando `_source_version` muda. As métricas Delta são exibidas no fim; na segunda execução sem alteração, o esperado é 0 inserções, 0 atualizações e 0 remoções.
+
+# COMMAND ----------
+
+def silver_cepea():
+    from pyspark.sql import Window
+
+    bronze = spark.table("`agro-soja`.bronze.cepea_soja_paranagua_raw")
+    total_bronze = bronze.count()
+    fonte = (
+        bronze.select(
+            F.expr("try_cast(data_referencia AS DATE)").alias("data_referencia"),
+            F.col("indicador").cast("string").alias("indicador"),
+            F.expr("try_cast(valor_brl_saca60kg AS DECIMAL(18,2))").alias(
+                "valor_brl_saca60kg"
+            ),
+            F.expr("try_cast(valor_usd_saca60kg AS DECIMAL(18,2))").alias(
+                "valor_usd_saca60kg"
+            ),
+            F.expr("try_cast(capturado_em AS TIMESTAMP)").alias("capturado_em"),
+            F.col("_ingested_at"),
+            F.col("_source_file"),
+        )
+        .withColumn(
+            "_source_version",
+            F.sha2(
+                F.concat_ws(
+                    "|",
+                    F.col("data_referencia").cast("string"),
+                    F.col("indicador"),
+                    F.col("valor_brl_saca60kg").cast("string"),
+                    F.col("valor_usd_saca60kg").cast("string"),
+                ),
+                256,
+            ),
+        )
+    )
+
+    inicio_escopo = F.lit("2016-03-01").cast("date")
+    fim_escopo = F.lit("2026-02-28").cast("date")
+    dentro_escopo = F.col("data_referencia").between(inicio_escopo, fim_escopo)
+    fora_escopo = fonte.filter(~F.coalesce(dentro_escopo, F.lit(False))).count()
+    fonte_escopo = fonte.filter(dentro_escopo)
+    print(
+        "Escopo CEPEA/ESALQ Paranaguá: "
+        f"Bronze={total_bronze} linhas, "
+        f"no período={fonte_escopo.count()}, "
+        f"fora do período ou sem data={fora_escopo} "
+        "(2016-03-01 a 2026-02-28, safras 2016–2025)"
+    )
+    distribuicao = fonte_escopo.agg(
+        F.count("*").alias("linhas"),
+        F.min("valor_brl_saca60kg").alias("menor_preco_observado"),
+        F.max("valor_brl_saca60kg").alias("maior_preco_observado"),
+        F.sum(F.when(F.col("valor_brl_saca60kg") < 0, 1).otherwise(0))
+        .alias("precos_negativos"),
+        F.sum(F.when(F.col("valor_brl_saca60kg") == 0, 1).otherwise(0))
+        .alias("precos_zero"),
+    ).first()
+    print(
+        "Distribuição observada em Bronze no escopo: "
+        f"linhas={distribuicao.linhas}, "
+        f"mínimo={distribuicao.menor_preco_observado}, "
+        f"máximo={distribuicao.maior_preco_observado}, "
+        f"negativos={distribuicao.precos_negativos or 0}, "
+        f"zeros={distribuicao.precos_zero or 0}"
+    )
+
+    regras = [
+        (
+            "chave nula (data ou indicador)",
+            F.col("data_referencia").isNull() | F.col("indicador").isNull(),
+        ),
+        ("preço BRL não convertível para DECIMAL(18,2)", F.col("valor_brl_saca60kg").isNull()),
+        ("captura não convertível para TIMESTAMP", F.col("capturado_em").isNull()),
+        ("data futura", F.col("data_referencia") > F.current_date()),
+    ]
+    contar_violacoes(fonte, regras)
+    contar_chaves_duplicadas(fonte_escopo, ["indicador", "data_referencia"])
+
+    janela = Window.partitionBy("indicador", "data_referencia").orderBy(
+        F.col("capturado_em").desc(),
+        F.col("_ingested_at").desc(),
+        F.col("_source_version").desc(),
+    )
+    valida = (
+        fonte_escopo.filter(F.col("data_referencia").isNotNull())
+        .filter(F.col("indicador").isNotNull())
+        .filter(F.col("valor_brl_saca60kg").isNotNull())
+        .filter(F.col("capturado_em").isNotNull())
+        .filter(F.col("data_referencia") <= F.current_date())
+        .withColumn("_ordem_versao", F.row_number().over(janela))
+        .filter(F.col("_ordem_versao") == 1)
+        .drop("_ordem_versao")
+    )
+    valida.createOrReplaceTempView("cepea_silver_source")
+    spark.sql("""
+        MERGE INTO `agro-soja`.silver.cepea_soja_paranagua AS t
+        USING cepea_silver_source AS s
+        ON t.indicador = s.indicador
+           AND t.data_referencia = s.data_referencia
+        WHEN MATCHED AND t._source_version <> s._source_version THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+
+    total_chaves_validas = valida.select(
+        "indicador", "data_referencia"
+    ).distinct().count()
+    total_silver = spark.table("`agro-soja`.silver.cepea_soja_paranagua").count()
+    print(
+        f"conferência Silver/Bronze CEPEA: "
+        f"chaves válidas após DQ={total_chaves_validas}, "
+        f"silver_linhas={total_silver}"
+    )
+    display(
+        spark.sql("DESCRIBE HISTORY `agro-soja`.silver.cepea_soja_paranagua")
+        .select(
+            "version",
+            "timestamp",
+            "operation",
+            F.col("operationMetrics")["numTargetRowsInserted"].alias("linhas_inseridas"),
+            F.col("operationMetrics")["numTargetRowsUpdated"].alias("linhas_atualizadas"),
+            F.col("operationMetrics")["numTargetRowsDeleted"].alias("linhas_removidas"),
+        )
+        .limit(1)
+    )
+    print(
+        "Idempotência: na segunda execução sem alteração dos preços, "
+        "o MERGE deve indicar 0 inserções, 0 atualizações e 0 remoções."
+    )
+
+
 if FONTE == "ibge":
     silver_ibge()
-else:
+elif FONTE == "bcb":
     silver_bcb()
+else:
+    silver_cepea()

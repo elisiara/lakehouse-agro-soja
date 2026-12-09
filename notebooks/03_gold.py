@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 03_gold
-# MAGIC KPIs finais de receita por hectare, retenção e sazonalidade macro.
+# MAGIC KPIs finais de produção, retenção, sazonalidade macro e comercialização.
 
 # COMMAND ----------
 
@@ -495,6 +495,257 @@ FROM classificacao
 # COMMAND ----------
 
 # MAGIC %md
+# MAGIC ## Pergunta de negócio 3 — janelas de comercialização da soja
+# MAGIC **Em quais meses e quadrantes da safra (março–fevereiro) o preço CEPEA da saca de 60 kg foi historicamente maior ou menor, e qual payoff médio foi observado em cada janela entre as safras 2016–2025?**
+# MAGIC A série do CEPEA usada é o indicador CEPEA/ESALQ Paranaguá (ID 92). Cada mês é representado pela média das cotações diárias, e o payoff compara a média mensal do quadrante com a média dos 12 meses da mesma safra. Os resultados são históricos, não previsões nem recomendação de venda.
+
+# COMMAND ----------
+
+spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_comercializacao_soja_mensal
+COMMENT 'Preço mensal CEPEA por safra, meses de maior/menor preço e payoff relativo'
+AS
+WITH calendario AS (
+  SELECT
+    safra.ano_safra,
+    meses.mes,
+    CASE
+      WHEN meses.mes BETWEEN 3 AND 6 THEN 'P1'
+      WHEN meses.mes BETWEEN 7 AND 10 THEN 'P2'
+      WHEN meses.mes BETWEEN 11 AND 12 THEN 'P3'
+      ELSE 'P4'
+    END AS quadrante,
+    CASE meses.mes
+      WHEN 1 THEN 'janeiro'
+      WHEN 2 THEN 'fevereiro'
+      WHEN 3 THEN 'março'
+      WHEN 4 THEN 'abril'
+      WHEN 5 THEN 'maio'
+      WHEN 6 THEN 'junho'
+      WHEN 7 THEN 'julho'
+      WHEN 8 THEN 'agosto'
+      WHEN 9 THEN 'setembro'
+      WHEN 10 THEN 'outubro'
+      WHEN 11 THEN 'novembro'
+      WHEN 12 THEN 'dezembro'
+    END AS nome_mes,
+    CASE WHEN meses.mes >= 3 THEN meses.mes - 3 ELSE meses.mes + 9 END
+      AS ordem_mes_safra
+  FROM (SELECT explode(sequence(2016, 2025)) AS ano_safra) safra
+  CROSS JOIN (
+    SELECT explode(array(3,4,5,6,7,8,9,10,11,12,1,2)) AS mes
+  ) meses
+),
+mensal AS (
+  SELECT
+    CASE
+      WHEN month(data_referencia) >= 3 THEN year(data_referencia)
+      ELSE year(data_referencia) - 1
+    END AS ano_safra,
+    month(data_referencia) AS mes,
+    AVG(CAST(valor_brl_saca60kg AS DOUBLE)) AS preco_medio_brl_saca60kg,
+    MIN(CAST(valor_brl_saca60kg AS DOUBLE)) AS menor_preco_diario_brl_saca60kg,
+    MAX(CAST(valor_brl_saca60kg AS DOUBLE)) AS maior_preco_diario_brl_saca60kg,
+    SUM(valor_brl_saca60kg) AS soma_precos_diarios_brl_saca60kg,
+    COUNT(*) AS dias_com_cotacao
+  FROM `agro-soja`.silver.cepea_soja_paranagua
+  WHERE indicador = 'CEPEA/ESALQ - PARANAGUÁ'
+    AND data_referencia >= DATE '2016-03-01'
+    AND data_referencia < DATE '2026-03-01'
+  GROUP BY
+    CASE
+      WHEN month(data_referencia) >= 3 THEN year(data_referencia)
+      ELSE year(data_referencia) - 1
+    END,
+    month(data_referencia)
+),
+precos AS (
+  SELECT
+    c.*,
+    m.preco_medio_brl_saca60kg,
+    m.menor_preco_diario_brl_saca60kg,
+    m.maior_preco_diario_brl_saca60kg,
+    m.soma_precos_diarios_brl_saca60kg,
+    COALESCE(m.dias_com_cotacao, 0) AS dias_com_cotacao
+  FROM calendario c
+  LEFT JOIN mensal m
+    ON m.ano_safra = c.ano_safra
+   AND m.mes = c.mes
+),
+ranqueados AS (
+  SELECT
+    *,
+    COUNT(preco_medio_brl_saca60kg) OVER (
+      PARTITION BY ano_safra
+    ) AS meses_com_preco_safra,
+    AVG(preco_medio_brl_saca60kg) OVER (
+      PARTITION BY ano_safra
+    ) AS preco_medio_safra_brl_saca60kg,
+    DENSE_RANK() OVER (
+      PARTITION BY ano_safra
+      ORDER BY preco_medio_brl_saca60kg DESC NULLS LAST
+    ) AS rank_maior_preco,
+    DENSE_RANK() OVER (
+      PARTITION BY ano_safra
+      ORDER BY preco_medio_brl_saca60kg ASC NULLS LAST
+    ) AS rank_menor_preco
+  FROM precos
+)
+SELECT
+  ano_safra,
+  mes,
+  nome_mes,
+  ordem_mes_safra,
+  quadrante,
+  'CEPEA/ESALQ - PARANAGUÁ' AS indicador_referencia,
+  60 AS peso_saca_kg,
+  ROUND(preco_medio_brl_saca60kg, 2) AS preco_medio_brl_saca60kg,
+  ROUND(menor_preco_diario_brl_saca60kg, 2)
+    AS menor_preco_diario_brl_saca60kg,
+  ROUND(maior_preco_diario_brl_saca60kg, 2)
+    AS maior_preco_diario_brl_saca60kg,
+  soma_precos_diarios_brl_saca60kg,
+  dias_com_cotacao,
+  meses_com_preco_safra,
+  meses_com_preco_safra = 12 AS safra_completa,
+  ROUND(preco_medio_safra_brl_saca60kg, 2)
+    AS preco_medio_safra_brl_saca60kg,
+  ROUND(
+    100 * (preco_medio_brl_saca60kg
+      / NULLIF(preco_medio_safra_brl_saca60kg, 0) - 1),
+    2
+  ) AS payoff_vs_media_safra_pct,
+  CASE
+    WHEN dias_com_cotacao = 0 OR meses_com_preco_safra < 12 THEN FALSE
+    ELSE rank_maior_preco = 1
+  END
+    AS mes_entre_maiores_precos_safra,
+  CASE
+    WHEN dias_com_cotacao = 0 OR meses_com_preco_safra < 12 THEN FALSE
+    ELSE rank_menor_preco = 1
+  END
+    AS mes_entre_menores_precos_safra
+FROM ranqueados
+""")
+
+spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_janela_comercializacao_soja
+COMMENT 'Frequência histórica dos meses com maior/menor preço CEPEA por safra'
+AS
+WITH safras_completas AS (
+  SELECT ano_safra
+  FROM `agro-soja`.gold.kpi_comercializacao_soja_mensal
+  GROUP BY ano_safra
+  HAVING COUNT(preco_medio_brl_saca60kg) = 12
+),
+observacoes AS (
+  SELECT m.*
+  FROM `agro-soja`.gold.kpi_comercializacao_soja_mensal m
+  JOIN safras_completas s USING (ano_safra)
+)
+SELECT
+  mes,
+  nome_mes,
+  ordem_mes_safra,
+  COUNT(DISTINCT ano_safra) AS safras_completas_avaliadas,
+  ROUND(AVG(preco_medio_brl_saca60kg), 2)
+    AS preco_medio_historico_brl_saca60kg,
+  SUM(CASE WHEN mes_entre_maiores_precos_safra THEN 1 ELSE 0 END)
+    AS safras_com_mes_entre_maiores_precos,
+  ROUND(
+    100.0 * SUM(CASE WHEN mes_entre_maiores_precos_safra THEN 1 ELSE 0 END)
+      / NULLIF(COUNT(DISTINCT ano_safra), 0),
+    2
+  ) AS frequencia_mes_entre_maiores_precos_pct,
+  SUM(CASE WHEN mes_entre_menores_precos_safra THEN 1 ELSE 0 END)
+    AS safras_com_mes_entre_menores_precos,
+  ROUND(
+    100.0 * SUM(CASE WHEN mes_entre_menores_precos_safra THEN 1 ELSE 0 END)
+      / NULLIF(COUNT(DISTINCT ano_safra), 0),
+    2
+  ) AS frequencia_mes_entre_menores_precos_pct
+FROM observacoes
+GROUP BY mes, nome_mes, ordem_mes_safra
+""")
+
+spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_payoff_comercializacao_por_safra
+COMMENT 'Payoff por safra e quadrante, relativo à média mensal dos 12 meses'
+AS
+WITH safras_completas AS (
+  SELECT ano_safra
+  FROM `agro-soja`.gold.kpi_comercializacao_soja_mensal
+  GROUP BY ano_safra
+  HAVING COUNT(preco_medio_brl_saca60kg) = 12
+)
+SELECT
+  m.ano_safra,
+  m.quadrante,
+  CASE m.quadrante
+    WHEN 'P1' THEN 'março-junho'
+    WHEN 'P2' THEN 'julho-outubro'
+    WHEN 'P3' THEN 'novembro-dezembro'
+    WHEN 'P4' THEN 'janeiro-fevereiro'
+  END AS janela_comercializacao,
+  COUNT(*) AS meses_avaliados,
+  ROUND(AVG(m.preco_medio_brl_saca60kg), 2)
+    AS preco_medio_quadrante_brl_saca60kg,
+  ROUND(AVG(m.preco_medio_safra_brl_saca60kg), 2)
+    AS preco_medio_safra_brl_saca60kg,
+  ROUND(
+    100 * (
+      AVG(m.preco_medio_brl_saca60kg)
+        / NULLIF(AVG(m.preco_medio_safra_brl_saca60kg), 0) - 1
+    ),
+    2
+  ) AS payoff_vs_media_safra_pct,
+  MAX(CASE WHEN m.mes_entre_maiores_precos_safra THEN 1 ELSE 0 END)
+    AS quadrante_contem_mes_de_maior_preco,
+  MAX(CASE WHEN m.mes_entre_menores_precos_safra THEN 1 ELSE 0 END)
+    AS quadrante_contem_mes_de_menor_preco
+FROM `agro-soja`.gold.kpi_comercializacao_soja_mensal m
+JOIN safras_completas s USING (ano_safra)
+GROUP BY m.ano_safra, m.quadrante
+""")
+
+spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_payoff_comercializacao_quadrante
+COMMENT 'Payoff médio e frequências de acerto/erro por quadrante nas safras completas'
+AS
+SELECT
+  quadrante,
+  janela_comercializacao,
+  COUNT(*) AS safras_completas_avaliadas,
+  ROUND(AVG(preco_medio_quadrante_brl_saca60kg), 2)
+    AS preco_medio_historico_brl_saca60kg,
+  ROUND(AVG(payoff_vs_media_safra_pct), 2) AS payoff_medio_pct,
+  ROUND(
+    100.0 * AVG(CASE WHEN payoff_vs_media_safra_pct > 0 THEN 1.0 ELSE 0.0 END),
+    2
+  ) AS frequencia_payoff_positivo_pct,
+  SUM(quadrante_contem_mes_de_maior_preco)
+    AS safras_com_mes_de_maior_preco_no_quadrante,
+  ROUND(
+    100.0 * AVG(
+      CASE WHEN quadrante_contem_mes_de_maior_preco = 1 THEN 1.0 ELSE 0.0 END
+    ),
+    2
+  ) AS probabilidade_historica_acerto_pct,
+  SUM(quadrante_contem_mes_de_menor_preco)
+    AS safras_com_mes_de_menor_preco_no_quadrante,
+  ROUND(
+    100.0 * AVG(
+      CASE WHEN quadrante_contem_mes_de_menor_preco = 1 THEN 1.0 ELSE 0.0 END
+    ),
+    2
+  ) AS probabilidade_historica_erro_pct
+FROM `agro-soja`.gold.kpi_payoff_comercializacao_por_safra
+GROUP BY quadrante, janela_comercializacao
+""")
+
+# COMMAND ----------
+
+# MAGIC %md
 # MAGIC ## Conferência Gold contra Silver
 
 # COMMAND ----------
@@ -517,6 +768,42 @@ print(f"  Gold valor:   {gold_valor.total_mil_reais}, linhas={gold_valor.linhas}
 
 # COMMAND ----------
 
+silver_cepea_total = spark.sql("""
+    SELECT
+      SUM(valor_brl_saca60kg) AS soma_precos,
+      COUNT(*) AS cotacoes
+    FROM `agro-soja`.silver.cepea_soja_paranagua
+    WHERE indicador = 'CEPEA/ESALQ - PARANAGUÁ'
+      AND data_referencia >= DATE '2016-03-01'
+      AND data_referencia < DATE '2026-03-01'
+""").first()
+gold_cepea_total = spark.table(
+    "`agro-soja`.gold.kpi_comercializacao_soja_mensal"
+).selectExpr(
+    "SUM(soma_precos_diarios_brl_saca60kg) AS soma_precos",
+    "SUM(dias_com_cotacao) AS cotacoes",
+).first()
+
+print("conferência Gold/Silver CEPEA (safras 2016–2025)")
+print(
+    f"  Silver soma={silver_cepea_total.soma_precos}, "
+    f"cotações={silver_cepea_total.cotacoes}"
+)
+print(
+    f"  Gold soma={gold_cepea_total.soma_precos}, "
+    f"cotações={gold_cepea_total.cotacoes}"
+)
+if (
+    silver_cepea_total.soma_precos != gold_cepea_total.soma_precos
+    or silver_cepea_total.cotacoes != gold_cepea_total.cotacoes
+):
+    raise ValueError(
+        "A conferência Gold/Silver CEPEA falhou: soma dos preços ou "
+        "quantidade de cotações divergente."
+    )
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Respostas das perguntas de negócio
 # MAGIC As consultas abaixo exibem tabelas prontas para consumo. No menu **Visualization** do Databricks, use:
@@ -524,6 +811,8 @@ print(f"  Gold valor:   {gold_valor.total_mil_reais}, linhas={gold_valor.linhas}
 # MAGIC - P1: filtre a tabela de janelas positivas por UF/safra para inspecionar os meses e saldos.
 # MAGIC - P2: barras de `score_favorabilidade` por `nome_mes`, filtrando `regiao`; compare os extremos.
 # MAGIC - P2: série temporal por UF com `ano_safra`, `ptax_vs_media_anual_pct` e taxas efetivas Selic/CDI.
+# MAGIC - P3: matriz de `preco_medio_brl_saca60kg` por safra e mês, colorindo os maiores/menores.
+# MAGIC - P3: compare payoff e frequências históricas de acerto/erro entre P1–P4.
 
 # COMMAND ----------
 
@@ -579,3 +868,688 @@ display(
     spark.table("`agro-soja`.gold.kpi_sazonalidade_regional")
     .orderBy("regiao", "rank_favorabilidade", "mes")
 )
+display(
+    spark.table("`agro-soja`.gold.kpi_comercializacao_soja_mensal")
+    .orderBy("ano_safra", "ordem_mes_safra")
+)
+display(
+    spark.table("`agro-soja`.gold.kpi_janela_comercializacao_soja")
+    .orderBy("ordem_mes_safra")
+)
+display(
+    spark.table("`agro-soja`.gold.kpi_payoff_comercializacao_por_safra")
+    .orderBy("ano_safra", "quadrante")
+)
+display(
+    spark.table("`agro-soja`.gold.kpi_payoff_comercializacao_quadrante")
+    .orderBy("quadrante")
+)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Gráficos das tabelas Gold
+# MAGIC Os gráficos usam somente resultados agregados ou dimensões pequenas coletadas no driver.
+# MAGIC **Janela de retenção** é uma observação por UF, safra e mês avaliado depois do pico da colheita. O indicador testa se a valorização da PTAX, usada como proxy cambial, pagaria o custo financeiro acumulado até aquele mês.
+# MAGIC **Saldo positivo em ambas** significa que o ganho cambial estimado superou tanto o custo Selic quanto o CDI. A proporção mede frequência de janelas, não participação da produção, lucro real ou probabilidade futura.
+# MAGIC
+# MAGIC No painel de retenção, o topo mostra por safra a média do ganho cambial e a média do maior custo acumulado entre Selic/CDI em cada janela; o eixo direito mostra o percentual de janelas que superaram ambas. Embaixo, a barra verde mostra as janelas positivas por UF e a cinza as que não superaram as duas simultaneamente. Os rótulos mostram percentual e contagem positiva/avaliada.
+# MAGIC
+# MAGIC O mapa de calor mostra o percentual por UF e safra: verde significa maior frequência, vermelho menor, amarelo valores intermediários e cinza ausência de janela comparável.
+# MAGIC
+# MAGIC No gráfico sazonal regional, o score vai de 0 a 1 e compara meses **dentro da janela de colheita daquela região**: verde é o mês de maior score, vermelho o de menor score, azul os meses intermediários. Não é uma porcentagem nem uma garantia de resultado.
+# MAGIC
+# MAGIC O gráfico macro mensal apresenta somente a safra mais recente: barras positivas indicam PTAX acima da média anual e negativas, abaixo. A linha de custo usa o maior valor mensal entre Selic e CDI (limiar conservador para superar ambas); os valores individuais continuam disponíveis na tabela Gold.
+
+# COMMAND ----------
+
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+
+MESES_ABREVIADOS = [
+    "jan", "fev", "mar", "abr", "mai", "jun",
+    "jul", "ago", "set", "out", "nov", "dez",
+]
+
+
+def coletar_dados_grafico(dataframe, nome):
+    linhas = dataframe.collect()
+    if not linhas:
+        raise ValueError(f"Sem dados na tabela Gold para gerar o gráfico: {nome}")
+    return linhas
+
+
+ultima_safra = spark.sql("""
+    SELECT MAX(ano_safra) AS ano_safra
+    FROM `agro-soja`.gold.kpi_receita_por_hectare_safra
+""").first()["ano_safra"]
+if ultima_safra is None:
+    raise ValueError("A tabela Gold de receita por hectare não possui safras.")
+ultima_safra = int(ultima_safra)
+
+# COMMAND ----------
+
+calendario_grafico = coletar_dados_grafico(
+    spark.table("`agro-soja`.gold.dim_calendario_colheita_soja")
+    .orderBy("regiao", "mes_inicio_colheita", "uf"),
+    "dim_calendario_colheita_soja",
+)
+
+fig, ax = plt.subplots(figsize=(12, 8))
+for indice, linha in enumerate(calendario_grafico):
+    inicio = int(linha["mes_inicio_colheita"])
+    pico = int(linha["mes_pico_colheita"])
+    fim = int(linha["mes_fim_janela_regular"])
+    ax.barh(
+        indice,
+        fim - inicio + 1,
+        left=inicio - 0.5,
+        color="#9ecae1",
+        label="Janela regular" if indice == 0 else None,
+    )
+    ax.scatter(
+        pico,
+        indice,
+        marker="D",
+        color="#c0392b",
+        zorder=3,
+        label="Mês de pico" if indice == 0 else None,
+    )
+
+ax.set_yticks(range(len(calendario_grafico)))
+ax.set_yticklabels(
+    [f"{linha['uf']} · {linha['regiao']}" for linha in calendario_grafico],
+)
+ax.set_xticks(range(1, 13))
+ax.set_xticklabels(MESES_ABREVIADOS)
+ax.set_xlim(0.5, 12.5)
+ax.set_xlabel("Mês")
+ax.set_title("Calendário regular e pico de colheita da soja por UF")
+ax.legend()
+ax.grid(axis="x", alpha=0.25)
+fig.tight_layout()
+plt.show()
+plt.close(fig)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Visualizações de comercialização (Pergunta 3)
+# MAGIC No mapa, verde/vermelho destacam meses empatados entre os maiores/menores preços mensais da safra. O gráfico de payoff compara quadrantes com a média dos 12 meses; as frequências de acerto/erro são proporções das safras completas observadas, não previsões.
+
+# COMMAND ----------
+
+precos_comercializacao_grafico = coletar_dados_grafico(
+    spark.table("`agro-soja`.gold.kpi_comercializacao_soja_mensal")
+    .orderBy("ano_safra", "ordem_mes_safra"),
+    "kpi_comercializacao_soja_mensal",
+)
+anos_comercializacao = sorted(
+    {int(linha["ano_safra"]) for linha in precos_comercializacao_grafico}
+)
+ordem_meses_comercializacao = sorted(
+    {int(linha["ordem_mes_safra"]) for linha in precos_comercializacao_grafico}
+)
+meses_comercializacao = {
+    int(linha["ordem_mes_safra"]): linha["nome_mes"]
+    for linha in precos_comercializacao_grafico
+}
+precos_por_safra_mes = {
+    (int(linha["ano_safra"]), int(linha["ordem_mes_safra"])): linha
+    for linha in precos_comercializacao_grafico
+}
+
+fig, ax = plt.subplots(figsize=(15, 8))
+ax.set_xlim(0, len(ordem_meses_comercializacao))
+ax.set_ylim(0, len(anos_comercializacao))
+ax.invert_yaxis()
+for linha_indice, ano in enumerate(anos_comercializacao):
+    for coluna_indice, ordem_mes in enumerate(ordem_meses_comercializacao):
+        registro = precos_por_safra_mes[(ano, ordem_mes)]
+        if registro["dias_com_cotacao"] == 0:
+            cor = "#d9d9d9"
+            texto = "—"
+        elif registro["mes_entre_maiores_precos_safra"]:
+            cor = "#59a14f"
+            texto = f"{float(registro['preco_medio_brl_saca60kg']):.1f}"
+        elif registro["mes_entre_menores_precos_safra"]:
+            cor = "#e15759"
+            texto = f"{float(registro['preco_medio_brl_saca60kg']):.1f}"
+        else:
+            cor = "#9ecae1"
+            texto = f"{float(registro['preco_medio_brl_saca60kg']):.1f}"
+        ax.add_patch(
+            plt.Rectangle(
+                (coluna_indice, linha_indice),
+                1,
+                1,
+                facecolor=cor,
+                edgecolor="white",
+            )
+        )
+        ax.text(
+            coluna_indice + 0.5,
+            linha_indice + 0.5,
+            texto,
+            ha="center",
+            va="center",
+            fontsize=7,
+        )
+ax.set_xticks(
+    [indice + 0.5 for indice in range(len(ordem_meses_comercializacao))],
+    [meses_comercializacao[indice] for indice in ordem_meses_comercializacao],
+)
+ax.set_yticks(
+    [indice + 0.5 for indice in range(len(anos_comercializacao))],
+    anos_comercializacao,
+)
+ax.set_xlabel("Mês da safra (março–fevereiro)")
+ax.set_ylabel("Ano-safra")
+ax.set_title(
+    "Preço médio CEPEA por mês da safra — R$/saca de 60 kg\n"
+    "Indicador CEPEA/ESALQ Paranaguá; verde = maior, vermelho = menor"
+)
+ax.legend(
+    handles=[
+        Patch(facecolor="#59a14f", label="Mês entre os maiores da safra"),
+        Patch(facecolor="#e15759", label="Mês entre os menores da safra"),
+        Patch(facecolor="#9ecae1", label="Mês intermediário"),
+        Patch(facecolor="#d9d9d9", label="Sem cotação"),
+    ],
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.12),
+    ncol=4,
+)
+fig.tight_layout()
+plt.show()
+plt.close(fig)
+
+# COMMAND ----------
+
+payoff_quadrante_grafico = coletar_dados_grafico(
+    spark.table("`agro-soja`.gold.kpi_payoff_comercializacao_quadrante")
+    .orderBy("quadrante"),
+    "kpi_payoff_comercializacao_quadrante",
+)
+rotulos_quadrantes = [
+    f"{linha['quadrante']} · {linha['janela_comercializacao']}"
+    for linha in payoff_quadrante_grafico
+]
+payoffs_quadrantes = [
+    float(linha["payoff_medio_pct"]) for linha in payoff_quadrante_grafico
+]
+fig, ax = plt.subplots(figsize=(11, 5))
+barras = ax.barh(
+    rotulos_quadrantes,
+    payoffs_quadrantes,
+    color=[
+        "#59a14f" if valor >= 0 else "#e15759"
+        for valor in payoffs_quadrantes
+    ],
+)
+ax.axvline(0, color="black", linewidth=0.8)
+ax.set_xlabel("Payoff médio vs. preço médio da safra (%)")
+ax.set_title("Payoff histórico e frequência de acerto/erro por quadrante")
+ax.grid(axis="x", alpha=0.25)
+for barra, linha, valor in zip(
+    barras, payoff_quadrante_grafico, payoffs_quadrantes
+):
+    deslocamento = 5 if valor >= 0 else -5
+    alinhamento = "left" if valor >= 0 else "right"
+    ax.annotate(
+        f"{valor:+.2f}% · acerto "
+        f"{float(linha['probabilidade_historica_acerto_pct']):.0f}% · erro "
+        f"{float(linha['probabilidade_historica_erro_pct']):.0f}%",
+        (valor, barra.get_y() + barra.get_height() / 2),
+        xytext=(deslocamento, 0),
+        textcoords="offset points",
+        va="center",
+        ha=alinhamento,
+        fontsize=8,
+    )
+ax.invert_yaxis()
+fig.tight_layout()
+plt.show()
+plt.close(fig)
+
+# COMMAND ----------
+
+receita_grafico = coletar_dados_grafico(
+    spark.sql(f"""
+        SELECT
+          uf_sigla,
+          CAST(receita_bruta_r_hA AS DOUBLE) AS receita_bruta_por_ha
+        FROM `agro-soja`.gold.kpi_receita_por_hectare_safra
+        WHERE ano_safra = {ultima_safra}
+        ORDER BY receita_bruta_por_ha DESC
+    """),
+    f"kpi_receita_por_hectare_safra ({ultima_safra})",
+)
+
+fig, ax = plt.subplots(figsize=(10, 8))
+barras_receita = ax.barh(
+    [linha["uf_sigla"] for linha in receita_grafico],
+    [float(linha["receita_bruta_por_ha"]) for linha in receita_grafico],
+    color="#4c78a8",
+)
+ax.invert_yaxis()
+valores_receita = [barra.get_width() for barra in barras_receita]
+ax.set_xlim(right=max(valores_receita) * 1.18)
+ax.set_xlabel("Receita bruta (R$/ha)")
+ax.set_ylabel("UF")
+ax.set_title(f"Receita bruta por hectare por UF — safra {ultima_safra}")
+ax.grid(axis="x", alpha=0.25)
+for barra, valor in zip(barras_receita, valores_receita):
+    ax.annotate(
+        f"R$ {valor:,.0f}".replace(",", "."),
+        (barra.get_width(), barra.get_y() + barra.get_height() / 2),
+        xytext=(4, 0),
+        textcoords="offset points",
+        va="center",
+        fontsize=7,
+    )
+fig.tight_layout()
+plt.show()
+plt.close(fig)
+
+# COMMAND ----------
+
+retencao_grafico = coletar_dados_grafico(
+    spark.sql("""
+        SELECT
+          uf_sigla,
+          SUM(CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END)
+            AS janelas_avaliadas,
+          SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            AS janelas_positivas,
+          100.0 * SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            / NULLIF(
+                SUM(CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END),
+                0
+              ) AS percentual_positivo
+        FROM `agro-soja`.gold.kpi_custo_oportunidade_retencao
+        GROUP BY uf_sigla
+        ORDER BY percentual_positivo DESC, uf_sigla
+    """),
+    "kpi_custo_oportunidade_retencao",
+)
+
+retencao_por_safra_grafico = coletar_dados_grafico(
+    spark.sql("""
+        SELECT
+          ano_safra,
+          COUNT(*) AS janelas_avaliadas,
+          SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            AS janelas_positivas,
+          100.0 * SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            / COUNT(*) AS percentual_positivo,
+          AVG(valorizacao_cambial_pct) AS ganho_cambial_medio_pct,
+          AVG(GREATEST(selic_acumulada_pct, cdi_acumulado_pct))
+            AS custo_financeiro_limite_medio_pct
+        FROM `agro-soja`.gold.kpi_custo_oportunidade_retencao
+        WHERE supera_selic_e_cdi IS NOT NULL
+        GROUP BY ano_safra
+        ORDER BY ano_safra
+    """),
+    "kpi_custo_oportunidade_retencao por safra",
+)
+
+retencao_uf_safra_grafico = coletar_dados_grafico(
+    spark.sql("""
+        SELECT
+          uf_sigla,
+          ano_safra,
+          SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            AS janelas_positivas,
+          SUM(CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END)
+            AS janelas_avaliadas,
+          100.0 * SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            / NULLIF(
+                SUM(CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END),
+                0
+              ) AS percentual_positivo
+        FROM `agro-soja`.gold.kpi_custo_oportunidade_retencao
+        GROUP BY uf_sigla, ano_safra
+        HAVING SUM(
+          CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END
+        ) > 0
+        ORDER BY uf_sigla, ano_safra
+    """),
+    "kpi_custo_oportunidade_retencao por UF e safra",
+)
+
+import math
+
+fig = plt.figure(figsize=(18, 13))
+grade = fig.add_gridspec(2, 2, height_ratios=(1, 1.35))
+eixo_evolucao = fig.add_subplot(grade[0, :])
+eixo_uf = fig.add_subplot(grade[1, 0])
+eixo_mapa = fig.add_subplot(grade[1, 1])
+
+anos_evolucao = [int(linha["ano_safra"]) for linha in retencao_por_safra_grafico]
+eixo_evolucao.plot(
+    anos_evolucao,
+    [float(linha["ganho_cambial_medio_pct"]) for linha in retencao_por_safra_grafico],
+    marker="o",
+    color="#4c78a8",
+    label="Ganho cambial médio (PTAX)",
+)
+ganho_cambial_safra = [
+    float(linha["ganho_cambial_medio_pct"])
+    for linha in retencao_por_safra_grafico
+]
+custo_limite_safra = [
+    float(linha["custo_financeiro_limite_medio_pct"])
+    for linha in retencao_por_safra_grafico
+]
+eixo_evolucao.plot(
+    anos_evolucao,
+    custo_limite_safra,
+    marker="D",
+    linestyle="--",
+    color="#f28e2b",
+    label="Maior custo médio entre Selic e CDI",
+)
+for ano, ganho, custo in zip(anos_evolucao, ganho_cambial_safra, custo_limite_safra):
+    eixo_evolucao.annotate(
+        f"{ganho:.1f}%",
+        (ano, ganho),
+        xytext=(0, 7),
+        textcoords="offset points",
+        ha="center",
+        color="#4c78a8",
+        fontsize=7,
+    )
+    eixo_evolucao.annotate(
+        f"{custo:.1f}%",
+        (ano, custo),
+        xytext=(0, -12),
+        textcoords="offset points",
+        ha="center",
+        color="#b56500",
+        fontsize=7,
+    )
+eixo_evolucao.axhline(0, color="black", linewidth=0.8)
+eixo_evolucao.set_xticks(anos_evolucao)
+eixo_evolucao.set_xlabel("Ano-safra")
+eixo_evolucao.set_ylabel("Variação/custo acumulado médio (%)")
+eixo_evolucao.set_title("Evolução média das janelas avaliadas por safra")
+eixo_evolucao.grid(alpha=0.25)
+
+eixo_frequencia = eixo_evolucao.twinx()
+eixo_frequencia.plot(
+    anos_evolucao,
+    [float(linha["percentual_positivo"]) for linha in retencao_por_safra_grafico],
+    marker="D",
+    linestyle=":",
+    color="#59a14f",
+    label="Janelas que superaram Selic e CDI",
+)
+for ano, linha in zip(anos_evolucao, retencao_por_safra_grafico):
+    percentual = float(linha["percentual_positivo"])
+    eixo_frequencia.annotate(
+        f"{percentual:.0f}%",
+        (ano, percentual),
+        xytext=(0, 7),
+        textcoords="offset points",
+        ha="center",
+        color="#397a33",
+        fontsize=7,
+    )
+eixo_frequencia.set_ylim(0, 100)
+eixo_frequencia.set_ylabel("Janelas favoráveis (%)")
+linhas_esquerda, rotulos_esquerda = eixo_evolucao.get_legend_handles_labels()
+linhas_direita, rotulos_direita = eixo_frequencia.get_legend_handles_labels()
+eixo_evolucao.legend(
+    linhas_esquerda + linhas_direita,
+    rotulos_esquerda + rotulos_direita,
+    loc="upper left",
+    ncol=2,
+    fontsize=8,
+)
+
+ufs_grafico = [linha["uf_sigla"] for linha in retencao_grafico]
+percentuais_uf = [
+    float(linha["percentual_positivo"]) for linha in retencao_grafico
+]
+eixo_uf.barh(
+    ufs_grafico,
+    percentuais_uf,
+    color="#59a14f",
+    label="Superaram ambas",
+)
+eixo_uf.barh(
+    ufs_grafico,
+    [100 - percentual for percentual in percentuais_uf],
+    left=percentuais_uf,
+    color="#e5e7eb",
+    label="Não superaram ambas simultaneamente",
+)
+eixo_uf.invert_yaxis()
+eixo_uf.set_xlim(0, 132)
+eixo_uf.set_xticks([0, 20, 40, 60, 80, 100])
+eixo_uf.set_xlabel("Proporção das janelas comparáveis (%)")
+eixo_uf.set_ylabel("UF")
+eixo_uf.set_title("Frequência acumulada por UF (todas as safras)")
+eixo_uf.legend(loc="lower right", fontsize=7)
+eixo_uf.grid(axis="x", alpha=0.25)
+for indice, linha in enumerate(retencao_grafico):
+    eixo_uf.text(
+        102,
+        indice,
+        f"{float(linha['percentual_positivo']):.0f}% "
+        f"({linha['janelas_positivas']}/{linha['janelas_avaliadas']})",
+        va="center",
+        fontsize=7,
+    )
+
+ufs_mapa = sorted({linha["uf_sigla"] for linha in retencao_uf_safra_grafico})
+anos_mapa = sorted({int(linha["ano_safra"]) for linha in retencao_uf_safra_grafico})
+percentuais_mapa = {
+    (linha["uf_sigla"], int(linha["ano_safra"])): float(linha["percentual_positivo"])
+    for linha in retencao_uf_safra_grafico
+}
+matriz_mapa = [
+    [percentuais_mapa.get((uf, ano), float("nan")) for ano in anos_mapa]
+    for uf in ufs_mapa
+]
+imagem = eixo_mapa.imshow(
+    matriz_mapa,
+    aspect="auto",
+    vmin=0,
+    vmax=100,
+    cmap="RdYlGn",
+)
+eixo_mapa.set_facecolor("#d9d9d9")
+eixo_mapa.set_xticks(range(len(anos_mapa)))
+eixo_mapa.set_xticklabels(anos_mapa)
+eixo_mapa.set_yticks(range(len(ufs_mapa)))
+eixo_mapa.set_yticklabels(ufs_mapa)
+eixo_mapa.set_xlabel("Ano-safra")
+eixo_mapa.set_ylabel("UF")
+eixo_mapa.set_title("Janelas que superaram ambas as taxas por UF e safra (%)")
+for linha_indice, valores in enumerate(matriz_mapa):
+    for coluna_indice, valor in enumerate(valores):
+        if not math.isnan(valor):
+            eixo_mapa.text(
+                coluna_indice,
+                linha_indice,
+                f"{valor:.0f}%",
+                ha="center",
+                va="center",
+                fontsize=6,
+            )
+barra_cor = fig.colorbar(imagem, ax=eixo_mapa, fraction=0.046, pad=0.04)
+barra_cor.set_label("Percentual de janelas positivas")
+
+fig.suptitle(
+    "Retenção da soja: evolução dos retornos, custos e janelas favoráveis",
+    fontsize=14,
+)
+fig.text(
+    0.5,
+    0.01,
+    "Cada janela é UF × safra × mês pós-pico. Médias e percentuais não são ponderados pela produção; "
+    "cinza no mapa indica ausência de janelas comparáveis.",
+    ha="center",
+    fontsize=9,
+)
+fig.tight_layout(rect=(0, 0.03, 1, 0.96))
+plt.show()
+plt.close(fig)
+
+# COMMAND ----------
+
+sazonalidade_grafico = coletar_dados_grafico(
+    spark.table("`agro-soja`.gold.kpi_sazonalidade_regional")
+    .orderBy("regiao", "mes"),
+    "kpi_sazonalidade_regional",
+)
+regioes_grafico = sorted({linha["regiao"] for linha in sazonalidade_grafico})
+fig, eixos = plt.subplots(
+    len(regioes_grafico),
+    1,
+    figsize=(11, 3 * len(regioes_grafico)),
+    squeeze=False,
+)
+
+for eixo, regiao in zip(eixos[:, 0], regioes_grafico):
+    linhas = [
+        linha for linha in sazonalidade_grafico
+        if linha["regiao"] == regiao
+        and linha["score_favorabilidade"] is not None
+    ]
+    if not linhas:
+        raise ValueError(f"Sem scores sazonais válidos para a região {regiao}.")
+    linhas.sort(key=lambda linha: linha["mes"])
+    cores = [
+        "#59a14f" if linha["rank_favorabilidade"] == 1
+        else "#e15759" if linha["rank_desvantagem"] == 1
+        else "#4e79a7"
+        for linha in linhas
+    ]
+    valores = [float(linha["score_favorabilidade"]) for linha in linhas]
+    barras = eixo.bar(
+        range(len(linhas)),
+        valores,
+        color=cores,
+    )
+    eixo.set_xticks(range(len(linhas)))
+    eixo.set_xticklabels(
+        [MESES_ABREVIADOS[int(linha["mes"]) - 1] for linha in linhas],
+    )
+    eixo.set_ylim(0, 1)
+    eixo.set_ylabel("Score (0–1)")
+    eixo.set_title(regiao)
+    eixo.grid(axis="y", alpha=0.25)
+    for barra, valor in zip(barras, valores):
+        eixo.annotate(
+            f"{valor:.2f}",
+            (barra.get_x() + barra.get_width() / 2, barra.get_height()),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+        )
+
+fig.suptitle("Favorabilidade histórica por mês da janela de colheita", y=0.995)
+fig.legend(
+    handles=[
+        Patch(facecolor="#59a14f", label="Maior score da região"),
+        Patch(facecolor="#e15759", label="Menor score da região"),
+        Patch(facecolor="#4e79a7", label="Mês intermediário"),
+    ],
+    loc="upper center",
+    bbox_to_anchor=(0.5, 0.97),
+    ncol=3,
+)
+fig.tight_layout(rect=(0, 0, 1, 0.95))
+plt.show()
+plt.close(fig)
+
+# COMMAND ----------
+
+macro_safra_grafico = coletar_dados_grafico(
+    spark.sql(f"""
+        SELECT DISTINCT
+          mes,
+          nome_mes,
+          ptax_vs_media_anual_pct,
+          selic_efetiva_mensal_pct,
+          cdi_efetiva_mensal_pct
+        FROM `agro-soja`.gold.kpi_janela_colheita_uf_ano_mes
+        WHERE ano_safra = {ultima_safra}
+        ORDER BY mes
+    """),
+    f"kpi_janela_colheita_uf_ano_mes ({ultima_safra})",
+)
+
+meses_safra = [int(linha["mes"]) for linha in macro_safra_grafico]
+rotulos_safra = [
+    MESES_ABREVIADOS[mes - 1] for mes in meses_safra
+]
+ptax_relativa_safra = [
+    float(linha["ptax_vs_media_anual_pct"]) for linha in macro_safra_grafico
+]
+custo_mensal_limite = [
+    max(
+        float(linha["selic_efetiva_mensal_pct"]),
+        float(linha["cdi_efetiva_mensal_pct"]),
+    )
+    for linha in macro_safra_grafico
+]
+fig, (eixo_ptax, eixo_juros) = plt.subplots(
+    2,
+    1,
+    figsize=(11, 7),
+    sharex=True,
+)
+eixo_ptax.bar(
+    meses_safra,
+    ptax_relativa_safra,
+    color=[
+        "#59a14f" if valor >= 0 else "#e15759"
+        for valor in ptax_relativa_safra
+    ],
+)
+eixo_ptax.axhline(0, color="black", linewidth=0.8)
+eixo_ptax.set_ylabel("PTAX vs. média anual (%)")
+eixo_ptax.set_title(
+    f"Perfil macro mensal da safra mais recente ({ultima_safra}); "
+    "não é o ranking histórico"
+)
+eixo_ptax.grid(axis="y", alpha=0.25)
+for mes, valor in zip(meses_safra, ptax_relativa_safra):
+    eixo_ptax.annotate(
+        f"{valor:+.2f}%",
+        (mes, valor),
+        xytext=(0, 4 if valor >= 0 else -13),
+        textcoords="offset points",
+        ha="center",
+        fontsize=8,
+    )
+eixo_juros.plot(
+    meses_safra,
+    custo_mensal_limite,
+    marker="D",
+    label="Maior custo mensal entre Selic e CDI",
+    color="#f28e2b",
+)
+for mes, valor in zip(meses_safra, custo_mensal_limite):
+    eixo_juros.annotate(
+        f"{valor:.3f}%",
+        (mes, valor),
+        xytext=(0, 5),
+        textcoords="offset points",
+        ha="center",
+        fontsize=8,
+    )
+eixo_juros.set_xticks(meses_safra)
+eixo_juros.set_xticklabels(rotulos_safra)
+eixo_juros.set_xlabel("Mês")
+eixo_juros.set_ylabel("Limiar de custo efetivo mensal (%)")
+eixo_juros.legend()
+eixo_juros.grid(axis="y", alpha=0.25)
+fig.tight_layout()
+plt.show()
+plt.close(fig)
