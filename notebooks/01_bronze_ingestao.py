@@ -43,8 +43,8 @@ FONTES = {
 # COMMAND ----------
 
 dbutils.widgets.dropdown("fonte", "ibge", list(FONTES))
-dbutils.widgets.text("ano_inicio", "2018")
-dbutils.widgets.text("ano_fim", "2024")
+dbutils.widgets.text("ano_inicio", "2016")
+dbutils.widgets.text("ano_fim", "2025")
 dbutils.widgets.text("mes_inicio", "1")
 dbutils.widgets.text("mes_fim", "12")
 dbutils.widgets.dropdown("extrair", "sim", ["sim", "nao"])

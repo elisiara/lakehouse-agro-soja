@@ -17,8 +17,8 @@ O indicador de retenção usa a PTAX como **proxy cambial**, mantendo constante 
 
 | Fonte | API / Endpoint | Escopo e parâmetros | Granularidade na origem |
 | :--- | :--- | :--- | :--- |
-| **IBGE SIDRA (PAM)** | `https://apisidra.ibge.gov.br/values/t/1612/n3/all/v/214,215,216,112/p/{ano}/c81/2713` | Tabela **1612** (Lavouras Temporárias), `n3/all` (todas as UFs), `c81/2713` (Soja em grão), anos `2018` a `2024`, variáveis:<br>• `214`: Quantidade produzida (t)<br>• `215`: Valor da produção (mil R$)<br>• `216`: Área colhida (ha)<br>• `112`: Rendimento médio (kg/ha) | 1 registro JSON por `(UF, variável, ano)` + 1 registro inicial de cabeçalho |
-| **BCB SGS** | `https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series_id}/dados` | Séries diárias em fatias mensais (`2018` a `2024`, meses `1` a `12`, `formato=json`):<br>• `11`: Taxa **Selic**<br>• `12`: Taxa **CDI**<br>• `10813`: **PTAX venda** | 1 registro JSON por `(series_id, data)` |
+| **IBGE SIDRA (PAM)** | `https://apisidra.ibge.gov.br/values/t/1612/n3/all/v/214,215,216,112/p/{ano}/c81/2713` | Tabela **1612** (Lavouras Temporárias), `n3/all` (todas as UFs), `c81/2713` (Soja em grão), anos `2016` a `2025` (10 anos, intervalo inclusivo), variáveis:<br>• `214`: Quantidade produzida (t)<br>• `215`: Valor da produção (mil R$)<br>• `216`: Área colhida (ha)<br>• `112`: Rendimento médio (kg/ha) | 1 registro JSON por `(UF, variável, ano)` + 1 registro inicial de cabeçalho |
+| **BCB SGS** | `https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series_id}/dados` | Séries diárias em fatias mensais (anos `2016` a `2025`, 10 anos, intervalo inclusivo; meses `1` a `12`, `formato=json`):<br>• `11`: Taxa **Selic**<br>• `12`: Taxa **CDI**<br>• `10813`: **PTAX venda** | 1 registro JSON por `(series_id, data)` |
 
 ---
 
@@ -68,8 +68,8 @@ bronze_bcb  ──▶ silver_bcb  ──┘
 
 | Task | Notebook | Parâmetros principais |
 | :--- | :--- | :--- |
-| `bronze_ibge` | `notebooks/01_bronze_ingestao.py` | `fonte=ibge`, `ano_inicio=2018`, `ano_fim=2024`, `extrair=sim` |
-| `bronze_bcb` | `notebooks/01_bronze_ingestao.py` | `fonte=bcb`, `ano_inicio=2018`, `ano_fim=2024`, `mes_inicio=1`, `mes_fim=12`, `extrair=sim` |
+| `bronze_ibge` | `notebooks/01_bronze_ingestao.py` | `fonte=ibge`, `ano_inicio=2016`, `ano_fim=2025`, `extrair=sim` |
+| `bronze_bcb` | `notebooks/01_bronze_ingestao.py` | `fonte=bcb`, `ano_inicio=2016`, `ano_fim=2025`, `mes_inicio=1`, `mes_fim=12`, `extrair=sim` |
 | `silver_ibge` | `notebooks/02_silver.py` | `fonte=ibge` |
 | `silver_bcb` | `notebooks/02_silver.py` | `fonte=bcb` |
 | `gold` | `notebooks/03_gold.py` | — |

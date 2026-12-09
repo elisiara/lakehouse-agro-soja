@@ -16,16 +16,16 @@ resources:
             notebook_path: ./notebooks/01_bronze_ingestao.py
             base_parameters:
               fonte: ibge
-              ano_inicio: "2018"
-              ano_fim: "2024"
+              ano_inicio: "2016"
+              ano_fim: "2025"
               extrair: sim
         - task_key: bronze_bcb
           notebook_task:
             notebook_path: ./notebooks/01_bronze_ingestao.py
             base_parameters:
               fonte: bcb
-              ano_inicio: "2018"
-              ano_fim: "2024"
+              ano_inicio: "2016"
+              ano_fim: "2025"
               mes_inicio: "1"
               mes_fim: "12"
               extrair: sim
