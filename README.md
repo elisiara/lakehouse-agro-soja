@@ -4,14 +4,41 @@ Pipeline Lakehouse no Databricks (**Landing → Bronze → Silver → Gold**) im
 
 ---
 
-## 1. Pergunta de Negócio e APIs Escolhidas
+## 1. Perguntas de Negócio, Resultados e APIs
 
-### Pergunta de negócio
+### Pergunta de negócio 1 — custo de oportunidade da retenção
 > **Em quais safras e estados brasileiros o ganho financeiro ou cambial de postergar a venda da soja supera o custo de oportunidade dos juros (Selic/CDI), considerando o calendário regional de colheita?**
 
 Para responder a essa pergunta, o pipeline combina produtividade e valor bruto da produção agrícola por Unidade da Federação (UF) e ano-safra com a taxa de câmbio (PTAX) e o custo do dinheiro (Selic e CDI) durante o mês de pico e a janela regular de colheita de cada região.
 
 O indicador de retenção usa a PTAX como **proxy cambial**, mantendo constante o preço de referência em USD/t derivado do valor anual da PAM. Ele compara a variação cambial do mês de avaliação contra o mês de pico com a composição das taxas diárias Selic e CDI desde o fim do mês de pico. Não representa uma cotação mensal observada da soja nem inclui armazenagem, seguro, quebra, frete ou basis.
+
+**Resposta calculada para 2016–2025:** foram avaliadas **392 janelas UF/safra/mês** após o pico de colheita com dados comparáveis. Em **172 (43,9%)**, o saldo estimado foi positivo contra Selic e CDI simultaneamente. A postergação não superou os juros na maioria das janelas e o resultado deve ser interpretado como proxy macroeconômica, não como recomendação comercial.
+
+| Faixa de janelas positivas contra Selic e CDI | UFs | Janelas positivas / comparáveis | Percentual |
+| :--- | :--- | :---: | :---: |
+| Maior proporção | AP | 10 / 20 | 50,0% |
+| Grupo intermediário | AC, BA, DF, GO, MA, MG, MS, MT, PA, PI, PR, RO, RR, RS, SC, SP, TO | 9 / 20 cada | 45,0% |
+| Abaixo da média | AM | 5 / 14 | 35,7% |
+| Menor proporção | ES | 2 / 8 | 25,0% |
+| Menor proporção | RJ | 2 / 10 | 20,0% |
+
+`kpi_janela_colheita_uf_ano_mes` compara a PTAX média mensal com a média anual do mesmo ano-safra, reduzindo o viés da tendência nominal do câmbio. As séries SGS 11 (Selic) e 12 (CDI) já são observações diárias expressas em porcentagem; seus fatores mensais são compostos diretamente como `EXP(SUM(LN(1 + taxa/100))) - 1`. `kpi_sazonalidade_regional` resume essas observações por região e mês, considerando somente meses abrangidos pelos calendários das UFs. O score combina igualmente o percentil histórico de câmbio (maior é melhor) e a média dos percentis inversos de Selic/CDI (menores custos são melhores). É uma comparação macroeconômica, não um preço realizado da soja, e não distribui a produção anual da PAM entre meses.
+
+### Pergunta de negócio 2 — sazonalidade macro e janelas por região
+> **Considerando o calendário de colheita de cada UF, quais meses apresentam historicamente condições mais favoráveis (câmbio mais alto e menor pressão de custo financeiro) e quais apresentam maior desvantagem para vender?**
+
+**Resposta calculada para 2016–2025:** março foi a janela de menor score em todas as regiões que o incluem. Abril ficou entre os melhores em quatro regiões; no Norte, setembro foi o melhor mês, seguido de outubro. Nordeste e Sul tiveram empate entre abril e junho. A classificação é **relativa aos meses cobertos pela janela de colheita da própria região**; “mais favorável” não significa necessariamente PTAX acima da média anual.
+
+| Região | Meses da janela coberta | Melhor mês (score; PTAX vs. média anual; Selic/CDI efetivas mensais) | Maior desvantagem (score; PTAX vs. média anual; Selic/CDI efetivas mensais) |
+| :--- | :--- | :--- | :--- |
+| Centro-Oeste | jan–mai | Abril (0,750; −0,984%; 0,7068% / 0,7064%) | Março (0,250; −1,342%; 0,7652% / 0,7648%) |
+| Nordeste | fev–jun | Abril e junho (empate; 0,625). Abr.: −0,984%; 0,7068% / 0,7064%. Jun.: −0,933%; 0,7451% / 0,7448%. | Março (0,250; −1,342%; 0,7652% / 0,7648%) |
+| Norte | jan–out | Setembro (0,833; +1,035%; 0,7379% / 0,7376%). Outubro também ficou bem posicionado (0,778). | Março (0,222; −1,342%; 0,7652% / 0,7648%) |
+| Sudeste | fev–mai | Abril (0,667; −0,984%; 0,7068% / 0,7064%) | Março (0,333; −1,342%; 0,7652% / 0,7648%) |
+| Sul | fev–jun | Abril e junho (empate; 0,625). Abr.: −0,984%; 0,7068% / 0,7064%. Jun.: −0,933%; 0,7451% / 0,7448%. | Março (0,250; −1,342%; 0,7652% / 0,7648%) |
+
+O score varia de 0 a 1 e combina igualmente o percentil da PTAX relativa (maior é melhor) e a média dos percentis inversos das taxas efetivas Selic/CDI (menores custos são melhores). As 10 safras tiveram dados macro completos para os meses listados. Os números acima foram recalculados a partir das APIs públicas do IBGE/BCB aplicando o calendário e as regras do projeto; a execução no workspace Databricks ainda precisa ser feita para confirmar as tabelas Gold no ambiente.
 
 ### APIs escolhidas
 
@@ -53,6 +80,7 @@ Camada Gold (Delta, pronta para consumo analítico / BI)
   ├── `agro-soja`.gold.dim_calendario_colheita_soja
   ├── `agro-soja`.gold.kpi_receita_por_hectare_safra
   ├── `agro-soja`.gold.kpi_custo_oportunidade_retencao
+  ├── `agro-soja`.gold.kpi_janela_colheita_uf_ano_mes
   └── `agro-soja`.gold.kpi_sazonalidade_regional
 ```
 
@@ -86,8 +114,9 @@ bronze_bcb  ──▶ silver_bcb  ──┘
 | **Silver BCB**<br>`bcb_sgs` | **1 linha por série SGS e data** | `(series_id, data_referencia)` | `_source_version`: `SHA-256` de `series_id \| data_referencia \| valor` | Converte `data` (`dd/MM/yyyy` → `DATE`) e `valor` (`DECIMAL(18,6)`), adicionando `serie_nome` (`selic`, `cdi`, `ptax_venda`). |
 | **Gold Dimensão**<br>`dim_calendario_colheita_soja` | **1 linha por UF produtora** | `uf` | Tabela auxiliar estática (`INSERT OVERWRITE`) | Cobre **21 UFs** com janela regional de colheita (`mes_inicio_colheita`, `mes_pico_colheita`, `mes_fim_janela_regular`). UFs sem produção regular mapeada não entram no inner join da Gold. |
 | **Gold KPI Safra**<br>`kpi_receita_por_hectare_safra` | **1 linha por UF e ano-safra** (dentro das 21 UFs do calendário) | `(codigo_uf, ano_safra)` | Derivada da Silver + Dimensão | Calcula `receita_bruta_r_hA` e `receita_bruta_usd_hA` cruzando o valor da produção por hectare com a média mensal de **PTAX, Selic e CDI no mês de pico da colheita** da respectiva UF. |
-| **Gold Retenção**<br>`kpi_custo_oportunidade_retencao` | **1 linha por UF, ano-safra e mês após o pico**, até o fim da janela regular | `(codigo_uf, ano_safra, mes_avaliacao)` | Derivada da Silver + Dimensão + séries diárias do BCB | Compara a valorização cambial da PTAX média mensal (assumindo preço USD/t constante, derivado da PAM anual) com o custo de oportunidade acumulado por composição diária de Selic e CDI. Expõe ganhos, custos, saldos por tonelada e flags `supera_selic`, `supera_cdi` e `supera_selic_e_cdi`. Taxas ausentes não são tratadas como resultado positivo ou negativo. |
-| **Gold Sazonalidade**<br>`kpi_sazonalidade_regional` | **1 linha por região, ano-safra e mês** da janela regular de colheita | `(regiao, ano_safra, mes)` | Derivada da Silver + Dimensão | Expande a janela de colheita (`mes_inicio_colheita`..`mes_fim_janela_regular`), agrega produção, área, rendimento e receita regional, cruza com médias mensais do BCB e classifica `observacao` (`juros elevados` se `selic_medio >= 0.10`, `juros moderados` se `< 0.10`, ou `sem dado`). |
+| **Gold Retenção**<br>`kpi_custo_oportunidade_retencao` | **1 linha por UF, ano-safra e mês após o pico**, até o fim da janela regular | `(codigo_uf, ano_safra, mes_avaliacao)` | Derivada da Silver + Dimensão + séries diárias do BCB | Compara a valorização cambial da PTAX média mensal (assumindo preço USD/t constante, derivado da PAM anual) com o custo de oportunidade acumulado por composição das taxas diárias Selic e CDI, já expressas em porcentagem ao dia. Expõe ganhos, custos, saldos por tonelada e flags `supera_selic`, `supera_cdi` e `supera_selic_e_cdi`. Taxas ausentes não são tratadas como resultado positivo ou negativo. |
+| **Gold Janela de colheita**<br>`kpi_janela_colheita_uf_ano_mes` | **1 linha por UF, ano-safra e mês** na janela regular de colheita | `(codigo_uf, ano_safra, mes)` | Derivada da Silver + Dimensão + séries diárias do BCB | Expõe a PTAX mensal relativa à média anual do ano-safra e as taxas efetivas mensais Selic/CDI, além da cobertura em observações diárias. Selic/CDI são compostas diretamente a partir dos percentuais diários observados no SGS. |
+| **Gold Sazonalidade**<br>`kpi_sazonalidade_regional` | **1 linha por região e mês** que pertença ao calendário de colheita | `(regiao, mes)` | Agregação histórica de `kpi_janela_colheita_uf_ano_mes` | Resume a variação relativa da PTAX e os custos efetivos mensais nas safras disponíveis. `score_favorabilidade` combina igualmente o percentil de câmbio (maior é melhor) e a média dos percentis inversos de Selic/CDI (menores custos são melhores); `classificacao_janela` identifica os meses de maior e menor score. A produção anual não é replicada nem atribuída artificialmente aos meses. |
 
 ### Convenção de particionamento na Landing
 - **IBGE**: o dado da PAM é anual; para manter o layout padronizado por ano/mês na landing, utiliza-se `mes=01.json` como fatia anual determinística (`ano={ano}/mes=01.json`).

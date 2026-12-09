@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 03_gold
-# MAGIC KPIs finais de receita por hectare e sazonalidade regional.
+# MAGIC KPIs finais de receita por hectare, retenção e sazonalidade macro.
 
 # COMMAND ----------
 
@@ -263,53 +263,233 @@ JOIN custos c
 """)
 
 spark.sql("""
-CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_sazonalidade_regional
-COMMENT 'Indicadores regionais por ano e mês da janela de colheita'
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_janela_colheita_uf_ano_mes
+COMMENT 'Sazonalidade macro por UF, ano e mês da janela regular de colheita'
 AS
-WITH macro_mensal AS (
+WITH macro_dia AS (
+  SELECT
+    data_referencia,
+    MAX(CASE WHEN series_id='10813' THEN CAST(valor AS DOUBLE) END) AS ptax,
+    MAX(CASE WHEN series_id='11' THEN CAST(valor AS DOUBLE) END) AS selic,
+    MAX(CASE WHEN series_id='12' THEN CAST(valor AS DOUBLE) END) AS cdi
+  FROM `agro-soja`.silver.bcb_sgs
+  WHERE series_id IN ('10813','11','12')
+  GROUP BY data_referencia
+),
+macro_mensal AS (
   SELECT
     year(data_referencia) AS ano,
     month(data_referencia) AS mes,
-    AVG(CASE WHEN series_id='10813' THEN valor END) AS ptax_medio,
-    AVG(CASE WHEN series_id='11' THEN valor END) AS selic_medio,
-    AVG(CASE WHEN series_id='12' THEN valor END) AS cdi_medio
-  FROM `agro-soja`.silver.bcb_sgs
+    AVG(ptax) AS ptax_medio_mensal,
+    COUNT(ptax) AS dias_ptax_observados,
+    COUNT(selic) AS dias_selic_observados,
+    COUNT(cdi) AS dias_cdi_observados,
+    CASE
+      WHEN COUNT(selic)=COUNT(*)
+      THEN 100 * (EXP(SUM(LN(1 + selic / 100))) - 1)
+    END AS selic_efetiva_mensal_pct,
+    CASE
+      WHEN COUNT(cdi)=COUNT(*)
+      THEN 100 * (EXP(SUM(LN(1 + cdi / 100))) - 1)
+    END AS cdi_efetiva_mensal_pct
+  FROM macro_dia
   GROUP BY year(data_referencia), month(data_referencia)
 ),
-macro_ventana AS (
+macro_anual AS (
   SELECT
-    d.regiao,
+    year(data_referencia) AS ano,
+    AVG(ptax) AS ptax_medio_anual
+  FROM macro_dia
+  GROUP BY year(data_referencia)
+),
+janelas AS (
+  SELECT
+    i.codigo_uf,
+    i.uf,
+    i.uf_sigla,
     i.ano_safra,
-    mes.mes,
-    SUM(i.quantidade_ton) AS producao_ton,
-    SUM(i.area_colhida_ha) AS area_colhida_ha,
-    SUM(i.quantidade_ton*1000)/NULLIF(SUM(i.area_colhida_ha),0) AS rendimento_kg_ha,
-    SUM(i.valor_producao_mil_reais*1000)/NULLIF(SUM(i.area_colhida_ha),0) AS receita_r_hA
+    d.regiao,
+    d.mes_inicio_colheita,
+    d.mes_pico_colheita,
+    d.mes_fim_janela_regular,
+    meses.mes
   FROM `agro-soja`.silver.ibge_pam_soja i
-  JOIN `agro-soja`.gold.dim_calendario_colheita_soja d ON d.uf=i.uf_sigla
-  LATERAL VIEW explode(sequence(d.mes_inicio_colheita,d.mes_fim_janela_regular)) mes AS mes
-  GROUP BY d.regiao,i.ano_safra,mes.mes
+  JOIN `agro-soja`.gold.dim_calendario_colheita_soja d
+    ON d.uf=i.uf_sigla
+  LATERAL VIEW explode(
+    sequence(d.mes_inicio_colheita, d.mes_fim_janela_regular)
+  ) meses AS mes
 )
 SELECT
-  v.regiao,
-  v.ano_safra,
-  v.mes,
-  v.producao_ton,
-  v.area_colhida_ha,
-  ROUND(v.rendimento_kg_ha,2) AS rendimento_kg_ha,
-  ROUND(v.receita_r_hA,2) AS receita_r_hA,
-  ROUND(v.receita_r_hA/NULLIF(m.ptax_medio,0),2) AS receita_usd_hA,
-  m.ptax_medio,
-  m.selic_medio,
-  m.cdi_medio,
+  j.codigo_uf,
+  j.uf,
+  j.uf_sigla,
+  j.regiao,
+  j.ano_safra,
+  j.mes,
+  CASE j.mes
+    WHEN 1 THEN 'janeiro'
+    WHEN 2 THEN 'fevereiro'
+    WHEN 3 THEN 'março'
+    WHEN 4 THEN 'abril'
+    WHEN 5 THEN 'maio'
+    WHEN 6 THEN 'junho'
+    WHEN 7 THEN 'julho'
+    WHEN 8 THEN 'agosto'
+    WHEN 9 THEN 'setembro'
+    WHEN 10 THEN 'outubro'
+    WHEN 11 THEN 'novembro'
+    WHEN 12 THEN 'dezembro'
+  END AS nome_mes,
+  j.mes_inicio_colheita,
+  j.mes_pico_colheita,
+  j.mes_fim_janela_regular,
+  ROUND(m.ptax_medio_mensal, 6) AS ptax_medio_mensal,
+  ROUND(a.ptax_medio_anual, 6) AS ptax_medio_anual,
+  ROUND(
+    100 * (m.ptax_medio_mensal / NULLIF(a.ptax_medio_anual, 0) - 1),
+    4
+  ) AS ptax_vs_media_anual_pct,
+  ROUND(m.selic_efetiva_mensal_pct, 6) AS selic_efetiva_mensal_pct,
+  ROUND(m.cdi_efetiva_mensal_pct, 6) AS cdi_efetiva_mensal_pct,
+  m.dias_ptax_observados,
+  m.dias_selic_observados,
+  m.dias_cdi_observados,
   CASE
-    WHEN m.selic_medio >= 0.10 THEN 'juros elevados'
-    WHEN m.selic_medio < 0.10 THEN 'juros moderados'
-    ELSE 'sem dado'
-  END AS observacao
-FROM macro_ventana v
+    WHEN m.ptax_medio_mensal IS NULL
+      OR a.ptax_medio_anual IS NULL
+      OR m.selic_efetiva_mensal_pct IS NULL
+      OR m.cdi_efetiva_mensal_pct IS NULL
+    THEN 'dados macro incompletos'
+    ELSE 'dados macro completos'
+  END AS status_dados_macro
+FROM janelas j
 LEFT JOIN macro_mensal m
-  ON m.ano=v.ano_safra AND m.mes=v.mes
+  ON m.ano=j.ano_safra
+ AND m.mes=j.mes
+LEFT JOIN macro_anual a
+  ON a.ano=j.ano_safra
+""")
+
+spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_sazonalidade_regional
+COMMENT 'Resumo histórico das condições macro nas janelas de colheita por região e mês'
+AS
+WITH observacoes_regionais AS (
+  SELECT DISTINCT
+    regiao,
+    ano_safra,
+    mes,
+    ptax_vs_media_anual_pct,
+    selic_efetiva_mensal_pct,
+    cdi_efetiva_mensal_pct
+  FROM `agro-soja`.gold.kpi_janela_colheita_uf_ano_mes
+),
+historico AS (
+  SELECT
+    regiao,
+    mes,
+    COUNT(DISTINCT ano_safra) AS anos_da_janela,
+    COUNT(DISTINCT CASE
+      WHEN ptax_vs_media_anual_pct IS NOT NULL
+       AND selic_efetiva_mensal_pct IS NOT NULL
+       AND cdi_efetiva_mensal_pct IS NOT NULL
+      THEN ano_safra
+    END) AS anos_com_dados_macro,
+    MIN(ano_safra) AS primeiro_ano_safra,
+    MAX(ano_safra) AS ultimo_ano_safra,
+    AVG(ptax_vs_media_anual_pct) AS ptax_vs_media_anual_pct_medio,
+    AVG(selic_efetiva_mensal_pct) AS selic_efetiva_mensal_pct_media,
+    AVG(cdi_efetiva_mensal_pct) AS cdi_efetiva_mensal_pct_media
+  FROM observacoes_regionais
+  GROUP BY regiao, mes
+),
+rankings AS (
+  SELECT
+    regiao,
+    mes,
+    PERCENT_RANK() OVER (
+      PARTITION BY regiao ORDER BY ptax_vs_media_anual_pct_medio
+    ) AS score_cambio,
+    PERCENT_RANK() OVER (
+      PARTITION BY regiao ORDER BY selic_efetiva_mensal_pct_media
+    ) AS score_custo_selic,
+    PERCENT_RANK() OVER (
+      PARTITION BY regiao ORDER BY cdi_efetiva_mensal_pct_media
+    ) AS score_custo_cdi
+  FROM historico
+  WHERE ptax_vs_media_anual_pct_medio IS NOT NULL
+    AND selic_efetiva_mensal_pct_media IS NOT NULL
+    AND cdi_efetiva_mensal_pct_media IS NOT NULL
+),
+pontuacoes AS (
+  SELECT
+    h.*,
+    CASE
+      WHEN r.score_cambio IS NOT NULL
+       AND r.score_custo_selic IS NOT NULL
+       AND r.score_custo_cdi IS NOT NULL
+      THEN (
+        r.score_cambio
+        + ((1 - r.score_custo_selic) + (1 - r.score_custo_cdi)) / 2
+      ) / 2
+    END AS score_favorabilidade
+  FROM historico h
+  LEFT JOIN rankings r
+    ON r.regiao=h.regiao
+   AND r.mes=h.mes
+),
+classificacao AS (
+  SELECT
+    *,
+    RANK() OVER (
+      PARTITION BY regiao
+      ORDER BY score_favorabilidade DESC NULLS LAST
+    ) AS rank_favorabilidade,
+    RANK() OVER (
+      PARTITION BY regiao
+      ORDER BY score_favorabilidade ASC NULLS LAST
+    ) AS rank_desvantagem
+  FROM pontuacoes
+)
+SELECT
+  regiao,
+  mes,
+  CASE mes
+    WHEN 1 THEN 'janeiro'
+    WHEN 2 THEN 'fevereiro'
+    WHEN 3 THEN 'março'
+    WHEN 4 THEN 'abril'
+    WHEN 5 THEN 'maio'
+    WHEN 6 THEN 'junho'
+    WHEN 7 THEN 'julho'
+    WHEN 8 THEN 'agosto'
+    WHEN 9 THEN 'setembro'
+    WHEN 10 THEN 'outubro'
+    WHEN 11 THEN 'novembro'
+    WHEN 12 THEN 'dezembro'
+  END AS nome_mes,
+  anos_da_janela,
+  anos_com_dados_macro,
+  primeiro_ano_safra,
+  ultimo_ano_safra,
+  ROUND(ptax_vs_media_anual_pct_medio, 4) AS ptax_vs_media_anual_pct_medio,
+  ROUND(selic_efetiva_mensal_pct_media, 6)
+    AS selic_efetiva_mensal_pct_media,
+  ROUND(cdi_efetiva_mensal_pct_media, 6)
+    AS cdi_efetiva_mensal_pct_media,
+  ROUND(score_favorabilidade, 4) AS score_favorabilidade,
+  rank_favorabilidade,
+  rank_desvantagem,
+  CASE
+    WHEN score_favorabilidade IS NULL THEN 'sem dados suficientes'
+    WHEN rank_favorabilidade = 1 AND rank_desvantagem = 1
+      THEN 'sem distinção'
+    WHEN rank_favorabilidade = 1 THEN 'mais favorável'
+    WHEN rank_desvantagem = 1 THEN 'mais desvantajosa'
+    ELSE 'intermediária'
+  END AS classificacao_janela
+FROM classificacao
 """)
 
 # COMMAND ----------
@@ -335,4 +515,67 @@ print("conferência Gold/Silver")
 print(f"  Silver valor: {silver_valor.total_mil_reais}, linhas={silver_valor.linhas}")
 print(f"  Gold valor:   {gold_valor.total_mil_reais}, linhas={gold_valor.linhas}")
 
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Respostas das perguntas de negócio
+# MAGIC As consultas abaixo exibem tabelas prontas para consumo. No menu **Visualization** do Databricks, use:
+# MAGIC - P1: gráfico de barras horizontais com `uf_sigla` e `percentual_saldo_positivo_ambos`.
+# MAGIC - P1: filtre a tabela de janelas positivas por UF/safra para inspecionar os meses e saldos.
+# MAGIC - P2: barras de `score_favorabilidade` por `nome_mes`, filtrando `regiao`; compare os extremos.
+# MAGIC - P2: série temporal por UF com `ano_safra`, `ptax_vs_media_anual_pct` e taxas efetivas Selic/CDI.
+
+# COMMAND ----------
+
 display(spark.table("`agro-soja`.gold.kpi_receita_por_hectare_safra").limit(20))
+display(
+    spark.table("`agro-soja`.gold.kpi_janela_colheita_uf_ano_mes")
+    .orderBy("regiao", "uf_sigla", "ano_safra", "mes")
+    .limit(100)
+)
+display(
+    spark.sql("""
+        SELECT
+          uf_sigla,
+          SUM(CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END)
+            AS janelas_avaliadas,
+          SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            AS janelas_com_saldo_positivo_ambos,
+          ROUND(
+            100.0 * SUM(CASE WHEN supera_selic_e_cdi THEN 1 ELSE 0 END)
+            / NULLIF(
+                SUM(CASE WHEN supera_selic_e_cdi IS NOT NULL THEN 1 ELSE 0 END),
+                0
+              ),
+            2
+          ) AS percentual_saldo_positivo_ambos
+        FROM `agro-soja`.gold.kpi_custo_oportunidade_retencao
+        GROUP BY uf_sigla
+        ORDER BY percentual_saldo_positivo_ambos DESC, uf_sigla
+    """)
+)
+display(
+    spark.sql("""
+        SELECT
+          uf_sigla,
+          ano_safra,
+          mes_avaliacao,
+          valorizacao_cambial_pct,
+          selic_acumulada_pct,
+          cdi_acumulado_pct,
+          saldo_selic_brl_ton,
+          saldo_cdi_brl_ton
+        FROM `agro-soja`.gold.kpi_custo_oportunidade_retencao
+        WHERE supera_selic_e_cdi = TRUE
+        ORDER BY ano_safra, uf_sigla, mes_avaliacao
+    """)
+)
+display(
+    spark.table("`agro-soja`.gold.kpi_sazonalidade_regional")
+    .filter("rank_favorabilidade = 1 OR rank_desvantagem = 1")
+    .orderBy("regiao", "rank_favorabilidade", "mes")
+)
+display(
+    spark.table("`agro-soja`.gold.kpi_sazonalidade_regional")
+    .orderBy("regiao", "rank_favorabilidade", "mes")
+)
