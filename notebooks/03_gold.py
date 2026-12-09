@@ -93,6 +93,176 @@ LEFT JOIN macro_pico m ON m.uf=i.uf_sigla AND m.ano_safra=i.ano_safra
 """)
 
 spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_custo_oportunidade_retencao
+COMMENT 'Proxy cambial mensal da retenção pós-pico comparado aos juros diários acumulados'
+AS
+WITH macro_dia AS (
+  SELECT
+    data_referencia,
+    MAX(CASE WHEN series_id='10813' THEN CAST(valor AS DOUBLE) END) AS ptax,
+    MAX(CASE WHEN series_id='11' THEN CAST(valor AS DOUBLE) END) AS selic,
+    MAX(CASE WHEN series_id='12' THEN CAST(valor AS DOUBLE) END) AS cdi
+  FROM `agro-soja`.silver.bcb_sgs
+  WHERE series_id IN ('10813','11','12')
+  GROUP BY data_referencia
+),
+macro_mensal AS (
+  SELECT
+    year(data_referencia) AS ano,
+    month(data_referencia) AS mes,
+    AVG(ptax) AS ptax_medio,
+    COUNT(ptax) AS dias_ptax
+  FROM macro_dia
+  GROUP BY year(data_referencia), month(data_referencia)
+),
+referencia AS (
+  SELECT
+    i.codigo_uf,
+    i.uf,
+    i.uf_sigla,
+    i.ano_safra,
+    d.regiao,
+    d.mes_pico_colheita,
+    d.mes_fim_janela_regular,
+    CAST(
+      i.valor_producao_mil_reais * 1000 / NULLIF(i.quantidade_ton, 0)
+      AS DOUBLE
+    ) AS preco_referencia_brl_ton
+  FROM `agro-soja`.silver.ibge_pam_soja i
+  JOIN `agro-soja`.gold.dim_calendario_colheita_soja d
+    ON d.uf=i.uf_sigla
+  WHERE i.quantidade_ton > 0
+    AND i.valor_producao_mil_reais > 0
+),
+candidatos AS (
+  SELECT
+    r.codigo_uf,
+    r.uf,
+    r.uf_sigla,
+    r.ano_safra,
+    r.regiao,
+    r.mes_pico_colheita,
+    r.preco_referencia_brl_ton,
+    pico.ptax_medio AS ptax_pico_medio,
+    pico.dias_ptax AS dias_ptax_pico,
+    meses.mes
+  FROM referencia r
+  JOIN macro_mensal pico
+    ON pico.ano=r.ano_safra
+   AND pico.mes=r.mes_pico_colheita
+  LATERAL VIEW explode(
+    sequence(r.mes_pico_colheita + 1, r.mes_fim_janela_regular)
+  ) meses AS mes
+),
+avaliacoes AS (
+  SELECT
+    c.*,
+    atual.ptax_medio AS ptax_mes_medio,
+    atual.dias_ptax AS dias_ptax_mes
+  FROM candidatos c
+  JOIN macro_mensal atual
+    ON atual.ano=c.ano_safra
+   AND atual.mes=c.mes
+),
+custos AS (
+  SELECT
+    a.codigo_uf,
+    a.ano_safra,
+    a.mes,
+    COUNT(d.data_referencia) AS dias_bcb_acumulados,
+    COUNT(d.selic) AS dias_selic_acumulados,
+    COUNT(d.cdi) AS dias_cdi_acumulados,
+    CASE
+      WHEN COUNT(d.data_referencia)=COUNT(d.selic)
+      THEN EXP(SUM(LN(1 + d.selic / 100))) - 1
+    END AS fator_selic_acumulado,
+    CASE
+      WHEN COUNT(d.data_referencia)=COUNT(d.cdi)
+      THEN EXP(SUM(LN(1 + d.cdi / 100))) - 1
+    END AS fator_cdi_acumulado
+  FROM avaliacoes a
+  LEFT JOIN macro_dia d
+    ON d.data_referencia > last_day(
+         make_date(a.ano_safra, a.mes_pico_colheita, 1)
+       )
+   AND d.data_referencia <= last_day(make_date(a.ano_safra, a.mes, 1))
+  GROUP BY a.codigo_uf, a.ano_safra, a.mes
+)
+SELECT
+  a.codigo_uf,
+  a.uf,
+  a.uf_sigla,
+  a.regiao,
+  a.ano_safra,
+  a.mes_pico_colheita,
+  a.mes AS mes_avaliacao,
+  'PTAX; preco USD constante no nivel de referencia anual da PAM' AS metodo_ganho,
+  ROUND(a.preco_referencia_brl_ton, 2) AS preco_referencia_brl_ton,
+  ROUND(a.preco_referencia_brl_ton / NULLIF(a.ptax_pico_medio, 0), 2)
+    AS preco_referencia_usd_ton,
+  ROUND(a.ptax_pico_medio, 6) AS ptax_pico_medio,
+  ROUND(a.ptax_mes_medio, 6) AS ptax_mes_medio,
+  ROUND(
+    100 * (a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1),
+    4
+  ) AS valorizacao_cambial_pct,
+  ROUND(
+    a.preco_referencia_brl_ton
+      * (a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1),
+    2
+  ) AS ganho_cambial_brl_ton,
+  ROUND(100 * c.fator_selic_acumulado, 4) AS selic_acumulada_pct,
+  ROUND(100 * c.fator_cdi_acumulado, 4) AS cdi_acumulado_pct,
+  ROUND(a.preco_referencia_brl_ton * c.fator_selic_acumulado, 2)
+    AS custo_selic_brl_ton,
+  ROUND(a.preco_referencia_brl_ton * c.fator_cdi_acumulado, 2)
+    AS custo_cdi_brl_ton,
+  ROUND(
+    a.preco_referencia_brl_ton
+      * (a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1)
+      - a.preco_referencia_brl_ton * c.fator_selic_acumulado,
+    2
+  ) AS saldo_selic_brl_ton,
+  ROUND(
+    a.preco_referencia_brl_ton
+      * (a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1)
+      - a.preco_referencia_brl_ton * c.fator_cdi_acumulado,
+    2
+  ) AS saldo_cdi_brl_ton,
+  CASE
+    WHEN c.fator_selic_acumulado IS NOT NULL
+      AND a.ptax_mes_medio IS NOT NULL
+    THEN a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1
+         > c.fator_selic_acumulado
+  END AS supera_selic,
+  CASE
+    WHEN c.fator_cdi_acumulado IS NOT NULL
+      AND a.ptax_mes_medio IS NOT NULL
+    THEN a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1
+         > c.fator_cdi_acumulado
+  END AS supera_cdi,
+  CASE
+    WHEN c.fator_selic_acumulado IS NOT NULL
+      AND c.fator_cdi_acumulado IS NOT NULL
+      AND a.ptax_mes_medio IS NOT NULL
+    THEN a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1
+           > c.fator_selic_acumulado
+     AND a.ptax_mes_medio / NULLIF(a.ptax_pico_medio, 0) - 1
+           > c.fator_cdi_acumulado
+  END AS supera_selic_e_cdi,
+  c.dias_bcb_acumulados,
+  c.dias_selic_acumulados,
+  c.dias_cdi_acumulados,
+  a.dias_ptax_pico,
+  a.dias_ptax_mes
+FROM avaliacoes a
+JOIN custos c
+  ON c.codigo_uf=a.codigo_uf
+ AND c.ano_safra=a.ano_safra
+ AND c.mes=a.mes
+""")
+
+spark.sql("""
 CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_sazonalidade_regional
 COMMENT 'Indicadores regionais por ano e mês da janela de colheita'
 AS

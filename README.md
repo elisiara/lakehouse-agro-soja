@@ -11,6 +11,8 @@ Pipeline Lakehouse no Databricks (**Landing → Bronze → Silver → Gold**) im
 
 Para responder a essa pergunta, o pipeline combina produtividade e valor bruto da produção agrícola por Unidade da Federação (UF) e ano-safra com a taxa de câmbio (PTAX) e o custo do dinheiro (Selic e CDI) durante o mês de pico e a janela regular de colheita de cada região.
 
+O indicador de retenção usa a PTAX como **proxy cambial**, mantendo constante o preço de referência em USD/t derivado do valor anual da PAM. Ele compara a variação cambial do mês de avaliação contra o mês de pico com a composição das taxas diárias Selic e CDI desde o fim do mês de pico. Não representa uma cotação mensal observada da soja nem inclui armazenagem, seguro, quebra, frete ou basis.
+
 ### APIs escolhidas
 
 | Fonte | API / Endpoint | Escopo e parâmetros | Granularidade na origem |
@@ -50,6 +52,7 @@ Camada Silver (Delta, contrato explícito e histórico versionado)
 Camada Gold (Delta, pronta para consumo analítico / BI)
   ├── `agro-soja`.gold.dim_calendario_colheita_soja
   ├── `agro-soja`.gold.kpi_receita_por_hectare_safra
+  ├── `agro-soja`.gold.kpi_custo_oportunidade_retencao
   └── `agro-soja`.gold.kpi_sazonalidade_regional
 ```
 
@@ -83,6 +86,7 @@ bronze_bcb  ──▶ silver_bcb  ──┘
 | **Silver BCB**<br>`bcb_sgs` | **1 linha por série SGS e data** | `(series_id, data_referencia)` | `_source_version`: `SHA-256` de `series_id \| data_referencia \| valor` | Converte `data` (`dd/MM/yyyy` → `DATE`) e `valor` (`DECIMAL(18,6)`), adicionando `serie_nome` (`selic`, `cdi`, `ptax_venda`). |
 | **Gold Dimensão**<br>`dim_calendario_colheita_soja` | **1 linha por UF produtora** | `uf` | Tabela auxiliar estática (`INSERT OVERWRITE`) | Cobre **21 UFs** com janela regional de colheita (`mes_inicio_colheita`, `mes_pico_colheita`, `mes_fim_janela_regular`). UFs sem produção regular mapeada não entram no inner join da Gold. |
 | **Gold KPI Safra**<br>`kpi_receita_por_hectare_safra` | **1 linha por UF e ano-safra** (dentro das 21 UFs do calendário) | `(codigo_uf, ano_safra)` | Derivada da Silver + Dimensão | Calcula `receita_bruta_r_hA` e `receita_bruta_usd_hA` cruzando o valor da produção por hectare com a média mensal de **PTAX, Selic e CDI no mês de pico da colheita** da respectiva UF. |
+| **Gold Retenção**<br>`kpi_custo_oportunidade_retencao` | **1 linha por UF, ano-safra e mês após o pico**, até o fim da janela regular | `(codigo_uf, ano_safra, mes_avaliacao)` | Derivada da Silver + Dimensão + séries diárias do BCB | Compara a valorização cambial da PTAX média mensal (assumindo preço USD/t constante, derivado da PAM anual) com o custo de oportunidade acumulado por composição diária de Selic e CDI. Expõe ganhos, custos, saldos por tonelada e flags `supera_selic`, `supera_cdi` e `supera_selic_e_cdi`. Taxas ausentes não são tratadas como resultado positivo ou negativo. |
 | **Gold Sazonalidade**<br>`kpi_sazonalidade_regional` | **1 linha por região, ano-safra e mês** da janela regular de colheita | `(regiao, ano_safra, mes)` | Derivada da Silver + Dimensão | Expande a janela de colheita (`mes_inicio_colheita`..`mes_fim_janela_regular`), agrega produção, área, rendimento e receita regional, cruza com médias mensais do BCB e classifica `observacao` (`juros elevados` se `selic_medio >= 0.10`, `juros moderados` se `< 0.10`, ou `sem dado`). |
 
 ### Convenção de particionamento na Landing
