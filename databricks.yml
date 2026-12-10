@@ -8,8 +8,21 @@ targets:
 
 resources:
   jobs:
+    setup_cepea:
+      name: lakehouse-agro-soja-setup-cepea
+      tasks:
+        - task_key: setup_cepea
+          notebook_task:
+            notebook_path: ./notebooks/00_setup.py
+
     lakehouse_agro_soja:
       name: lakehouse-agro-soja-pipeline
+      environments:
+        - environment_key: cepea
+          spec:
+            environment_version: "2"
+            dependencies:
+              - xlrd==2.0.1
       tasks:
         - task_key: bronze_ibge
           notebook_task:
@@ -30,9 +43,7 @@ resources:
               mes_fim: "12"
               extrair: sim
         - task_key: bronze_cepea
-          libraries:
-            - pypi:
-                package: xlrd==2.0.1
+          environment_key: cepea
           notebook_task:
             notebook_path: ./notebooks/01_bronze_ingestao.py
             base_parameters:
