@@ -18,6 +18,7 @@
 # MAGIC   area_colhida_ha DECIMAL(18,3) COMMENT 'Área colhida em hectares',
 # MAGIC   rendimento_kg_ha DECIMAL(18,3) COMMENT 'Rendimento médio em quilogramas por hectare',
 # MAGIC   _source_version STRING COMMENT 'Hash da versão dos dados da chave',
+# MAGIC   _source_captured_at TIMESTAMP COMMENT 'Instante da consulta à fonte',
 # MAGIC   _ingested_at TIMESTAMP COMMENT 'Data e hora da ingestão',
 # MAGIC   _source_file STRING COMMENT 'Arquivo de origem na landing'
 # MAGIC )
@@ -30,6 +31,7 @@
 # MAGIC   data_referencia DATE COMMENT 'Data de referência da série',
 # MAGIC   valor DECIMAL(18,6) COMMENT 'Valor da série em sua unidade original',
 # MAGIC   _source_version STRING COMMENT 'Hash da versão dos dados da chave',
+# MAGIC   _source_captured_at TIMESTAMP COMMENT 'Instante da consulta à fonte',
 # MAGIC   _ingested_at TIMESTAMP COMMENT 'Data e hora da ingestão',
 # MAGIC   _source_file STRING COMMENT 'Arquivo de origem na landing'
 # MAGIC )
@@ -43,11 +45,23 @@
 # MAGIC   valor_usd_saca60kg DECIMAL(18,2) COMMENT 'Preço à vista observado em dólares por saca de 60 kg',
 # MAGIC   capturado_em TIMESTAMP COMMENT 'Instante UTC da captura da planilha CEPEA',
 # MAGIC   _source_version STRING COMMENT 'SHA-256 dos valores de data, indicador e preço',
+# MAGIC   _source_captured_at TIMESTAMP COMMENT 'Instante de captura do snapshot XLS',
 # MAGIC   _ingested_at TIMESTAMP COMMENT 'Timestamp da ingestão Bronze',
 # MAGIC   _source_file STRING COMMENT 'Caminho do snapshot JSON Bronze de origem'
 # MAGIC )
 # MAGIC USING DELTA
 # MAGIC COMMENT 'Grão: uma cotação diária do indicador CEPEA/ESALQ Paranaguá por data, em R$/US$ por saca de 60 kg';
+# MAGIC
+# MAGIC CREATE TABLE IF NOT EXISTS `agro-soja`.silver.processed_source_files (
+# MAGIC   source_id STRING NOT NULL,
+# MAGIC   source_file STRING NOT NULL,
+# MAGIC   processed_at TIMESTAMP NOT NULL
+# MAGIC ) USING DELTA;
+# MAGIC CREATE TABLE IF NOT EXISTS `agro-soja`.silver.processed_bronze_versions (
+# MAGIC   source_id STRING NOT NULL,
+# MAGIC   last_processed_version BIGINT NOT NULL,
+# MAGIC   processed_at TIMESTAMP NOT NULL
+# MAGIC ) USING DELTA;
 
 # COMMAND ----------
 
@@ -55,7 +69,29 @@ from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
 dbutils.widgets.dropdown("fonte", "ibge", ["ibge", "bcb", "cepea"])
+dbutils.widgets.dropdown("rebuild_silver", "nao", ["sim", "nao"])
 FONTE = dbutils.widgets.get("fonte")
+REBUILD_SILVER = dbutils.widgets.get("rebuild_silver") == "sim"
+
+# COMMAND ----------
+
+def add_missing_columns(table_name, columns):
+    existing_columns = set(spark.table(table_name).columns)
+    for column_name, data_type in columns:
+        if column_name not in existing_columns:
+            spark.sql(
+                f"ALTER TABLE {table_name} "
+                f"ADD COLUMNS ({column_name} {data_type})"
+            )
+            existing_columns.add(column_name)
+
+
+for silver_table in (
+    "`agro-soja`.silver.ibge_pam_soja",
+    "`agro-soja`.silver.bcb_sgs",
+    "`agro-soja`.silver.cepea_soja_paranagua",
+):
+    add_missing_columns(silver_table, [("_source_captured_at", "TIMESTAMP")])
 
 # COMMAND ----------
 
@@ -85,8 +121,107 @@ def contar_chaves_duplicadas(df, chaves):
     print(f"chave repetida ({' + '.join(chaves)}): {linhas_duplicadas} linhas")
 
 
+def bronze_changes(source_id, table_name):
+    latest = spark.sql(f"DESCRIBE HISTORY {table_name} LIMIT 1").first()
+    current_version = int(latest["version"])
+    progress = (
+        spark.table("`agro-soja`.silver.processed_bronze_versions")
+        .filter(F.col("source_id") == source_id)
+        .select("last_processed_version")
+        .first()
+    )
+    if REBUILD_SILVER or progress is None:
+        changes = spark.table(table_name)
+    elif current_version <= progress["last_processed_version"]:
+        changes = spark.table(table_name).limit(0)
+    else:
+        identifier = table_name
+        changes = (
+            spark.sql(f"""
+                SELECT * FROM table_changes(
+                  '{identifier}',
+                  {progress["last_processed_version"] + 1},
+                  {current_version}
+                )
+            """)
+            .filter(F.col("_change_type").isin("insert", "update_postimage"))
+            .drop("_change_type", "_commit_version", "_commit_timestamp")
+        )
+    pending = (
+        changes.select(F.col("_source_file").alias("source_file"))
+        .where(F.col("source_file").isNotNull())
+        .distinct()
+    )
+    return changes, pending, current_version
+
+
+def mark_files_processed(source_id, files_df):
+    if files_df.limit(1).count():
+        files_df.select(
+            F.lit(source_id).alias("source_id"),
+            F.col("source_file"),
+            F.current_timestamp().alias("processed_at"),
+        ).distinct().createOrReplaceTempView("processed_files_update")
+        spark.sql("""
+            MERGE INTO `agro-soja`.silver.processed_source_files AS t
+            USING processed_files_update AS s
+            ON t.source_id = s.source_id AND t.source_file = s.source_file
+            WHEN NOT MATCHED THEN INSERT *
+        """)
+
+
+def mark_bronze_version(source_id, version):
+    (
+        spark.createDataFrame(
+            [(source_id, version)],
+            ["source_id", "last_processed_version"],
+        )
+        .withColumn("processed_at", F.current_timestamp())
+        .createOrReplaceTempView("bronze_version_update")
+    )
+    spark.sql("""
+        MERGE INTO `agro-soja`.silver.processed_bronze_versions AS t
+        USING bronze_version_update AS s
+        ON t.source_id = s.source_id
+        WHEN MATCHED THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+
+
+def latest_version(df, keys):
+    from pyspark.sql import Window
+
+    tied_versions = (
+        df.groupBy(*keys, "_source_captured_at", "_ingested_at")
+        .agg(F.countDistinct("_source_version").alias("versions"))
+        .filter(F.col("versions") > 1)
+        .limit(1)
+        .count()
+    )
+    if tied_versions:
+        raise ValueError(
+            "Versões conflitantes da mesma chave têm o mesmo timestamp de captura."
+        )
+    window = Window.partitionBy(*keys).orderBy(
+        F.col("_source_captured_at").desc_nulls_last(),
+        F.col("_ingested_at").desc_nulls_last(),
+        F.col("_source_file").desc_nulls_last(),
+    )
+    return (
+        df.withColumn("_version_rank", F.row_number().over(window))
+        .filter(F.col("_version_rank") == 1)
+        .drop("_version_rank")
+    )
+
+
 def silver_ibge():
-    bronze = spark.table("`agro-soja`.bronze.ibge_pam_soja_raw")
+    bronze, changed_files, bronze_version = bronze_changes(
+        "ibge", "`agro-soja`.bronze.ibge_pam_soja_raw"
+    )
+    if changed_files.limit(1).count() == 0:
+        mark_bronze_version("ibge", bronze_version)
+        print("IBGE Silver: nenhum commit Bronze novo; processamento ignorado.")
+        return
     total_bronze = bronze.count()
     dados_no_escopo = bronze.filter(
         F.col("D1C").rlike(r"^\d+$")
@@ -112,6 +247,7 @@ def silver_ibge():
             F.col("V").cast("string").alias("valor_original"),
             F.col("_ingested_at"),
             F.col("_source_file"),
+            F.to_timestamp(F.col("_source_captured_at")).alias("_source_captured_at"),
         ))
     fonte_com_valor = fonte_bruta.withColumn(
         "valor",
@@ -135,7 +271,8 @@ def silver_ibge():
     fonte = fonte_com_valor.drop("valor_original")
 
     pivotado = (fonte.groupBy(
-            "codigo_uf","uf","ano_safra","_ingested_at","_source_file"
+            "codigo_uf","uf","ano_safra","_ingested_at","_source_file",
+            "_source_captured_at"
         ).pivot("variavel", ["214","215","216","112"]).agg(F.first("valor"))
         .withColumnRenamed("214","quantidade_ton")
         .withColumnRenamed("215","valor_producao_mil_reais")
@@ -176,8 +313,8 @@ def silver_ibge():
         .filter(F.col("codigo_uf").isNotNull() & F.col("ano_safra").isNotNull())
         .filter(F.col("ano_safra") <= F.year(F.current_date()))
         .filter(~fora_intervalo)
-        .dropDuplicates(["codigo_uf","ano_safra"])
     )
+    valida = latest_version(valida, ["codigo_uf", "ano_safra"])
 
     valida.createOrReplaceTempView("ibge_silver_source")
     spark.sql("""
@@ -185,17 +322,28 @@ def silver_ibge():
         USING ibge_silver_source AS s
         ON t.codigo_uf = s.codigo_uf
            AND t.ano_safra = s.ano_safra
-        WHEN MATCHED AND t._source_version <> s._source_version THEN UPDATE SET *
+        WHEN MATCHED AND t._source_version <> s._source_version
+          AND (t._source_captured_at IS NULL
+            OR s._source_captured_at > t._source_captured_at) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    mark_files_processed("ibge", changed_files)
+    mark_bronze_version("ibge", bronze_version)
 
-    total_bronze = fonte.select("codigo_uf","ano_safra").distinct().count()
-    total_silver = spark.table("`agro-soja`.silver.ibge_pam_soja").count()
-    print(f"conferência Silver/Bronze: bronze_chaves={total_bronze}, silver_linhas={total_silver}")
+    chaves_processadas = valida.select(
+        "codigo_uf", "ano_safra"
+    ).distinct().count()
+    print(f"IBGE Silver: chaves consideradas neste lote={chaves_processadas}")
 
 
 def silver_bcb():
-    bronze = spark.table("`agro-soja`.bronze.bcb_sgs_raw")
+    bronze, changed_files, bronze_version = bronze_changes(
+        "bcb", "`agro-soja`.bronze.bcb_sgs_raw"
+    )
+    if changed_files.limit(1).count() == 0:
+        mark_bronze_version("bcb", bronze_version)
+        print("BCB Silver: nenhum commit Bronze novo; processamento ignorado.")
+        return
     nomes = F.create_map(
         F.lit("11"), F.lit("selic"),
         F.lit("12"), F.lit("cdi"),
@@ -208,6 +356,7 @@ def silver_bcb():
             F.regexp_replace(F.col("valor").cast("string"), ",", ".").cast("decimal(18,6)").alias("valor"),
             F.col("_ingested_at"),
             F.col("_source_file"),
+            F.to_timestamp(F.col("_source_captured_at")).alias("_source_captured_at"),
         )
         .withColumn("serie_nome", nomes[F.col("series_id")])
         .withColumn("_source_version",
@@ -231,21 +380,26 @@ def silver_bcb():
         .filter(F.col("series_id").isNotNull() & F.col("data_referencia").isNotNull())
         .filter(F.col("data_referencia") <= F.current_date())
         .filter(~fora_intervalo)
-        .dropDuplicates(["series_id","data_referencia"])
     )
+    valida = latest_version(valida, ["series_id", "data_referencia"])
     valida.createOrReplaceTempView("bcb_silver_source")
     spark.sql("""
         MERGE INTO `agro-soja`.silver.bcb_sgs AS t
         USING bcb_silver_source AS s
         ON t.series_id = s.series_id
            AND t.data_referencia = s.data_referencia
-        WHEN MATCHED AND t._source_version <> s._source_version THEN UPDATE SET *
+        WHEN MATCHED AND t._source_version <> s._source_version
+          AND (t._source_captured_at IS NULL
+            OR s._source_captured_at > t._source_captured_at) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    mark_files_processed("bcb", changed_files)
+    mark_bronze_version("bcb", bronze_version)
 
-    total_bronze = fonte.select("series_id","data_referencia").distinct().count()
-    total_silver = spark.table("`agro-soja`.silver.bcb_sgs").count()
-    print(f"conferência Silver/Bronze: bronze_chaves={total_bronze}, silver_linhas={total_silver}")
+    chaves_processadas = valida.select(
+        "series_id", "data_referencia"
+    ).distinct().count()
+    print(f"BCB Silver: chaves consideradas neste lote={chaves_processadas}")
 
 
 # COMMAND ----------
@@ -260,9 +414,13 @@ def silver_bcb():
 # COMMAND ----------
 
 def silver_cepea():
-    from pyspark.sql import Window
-
-    bronze = spark.table("`agro-soja`.bronze.cepea_soja_paranagua_raw")
+    bronze, changed_files, bronze_version = bronze_changes(
+        "cepea", "`agro-soja`.bronze.cepea_soja_paranagua_raw"
+    )
+    if changed_files.limit(1).count() == 0:
+        mark_bronze_version("cepea", bronze_version)
+        print("CEPEA Silver: nenhum commit Bronze novo; processamento ignorado.")
+        return
     total_bronze = bronze.count()
     fonte = (
         bronze.select(
@@ -275,6 +433,9 @@ def silver_cepea():
                 "valor_usd_saca60kg"
             ),
             F.expr("try_cast(capturado_em AS TIMESTAMP)").alias("capturado_em"),
+            F.expr("try_cast(capturado_em AS TIMESTAMP)").alias(
+                "_source_captured_at"
+            ),
             F.col("_ingested_at"),
             F.col("_source_file"),
         )
@@ -335,39 +496,35 @@ def silver_cepea():
     contar_violacoes(fonte, regras)
     contar_chaves_duplicadas(fonte_escopo, ["indicador", "data_referencia"])
 
-    janela = Window.partitionBy("indicador", "data_referencia").orderBy(
-        F.col("capturado_em").desc(),
-        F.col("_ingested_at").desc(),
-        F.col("_source_version").desc(),
-    )
     valida = (
         fonte_escopo.filter(F.col("data_referencia").isNotNull())
         .filter(F.col("indicador").isNotNull())
         .filter(F.col("valor_brl_saca60kg").isNotNull())
         .filter(F.col("capturado_em").isNotNull())
         .filter(F.col("data_referencia") <= F.current_date())
-        .withColumn("_ordem_versao", F.row_number().over(janela))
-        .filter(F.col("_ordem_versao") == 1)
-        .drop("_ordem_versao")
     )
+    valida = latest_version(valida, ["indicador", "data_referencia"])
     valida.createOrReplaceTempView("cepea_silver_source")
     spark.sql("""
         MERGE INTO `agro-soja`.silver.cepea_soja_paranagua AS t
         USING cepea_silver_source AS s
         ON t.indicador = s.indicador
            AND t.data_referencia = s.data_referencia
-        WHEN MATCHED AND t._source_version <> s._source_version THEN UPDATE SET *
+        WHEN MATCHED AND t._source_version <> s._source_version
+          AND (t._source_captured_at IS NULL
+            OR s._source_captured_at > t._source_captured_at) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    mark_files_processed("cepea", changed_files)
+    mark_bronze_version("cepea", bronze_version)
 
     total_chaves_validas = valida.select(
         "indicador", "data_referencia"
     ).distinct().count()
-    total_silver = spark.table("`agro-soja`.silver.cepea_soja_paranagua").count()
     print(
         f"conferência Silver/Bronze CEPEA: "
         f"chaves válidas após DQ={total_chaves_validas}, "
-        f"silver_linhas={total_silver}"
+        f"arquivos no lote={changed_files.count()}"
     )
     display(
         spark.sql("DESCRIBE HISTORY `agro-soja`.silver.cepea_soja_paranagua")

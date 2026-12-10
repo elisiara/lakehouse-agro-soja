@@ -45,6 +45,56 @@
 
 # COMMAND ----------
 
+import hashlib
+import time
+from datetime import datetime, timezone
+
+from pyspark.sql import functions as F
+from pyspark.sql import types as T
+
+dbutils.widgets.dropdown("rebuild_gold", "nao", ["sim", "nao"])
+REBUILD_GOLD = dbutils.widgets.get("rebuild_gold") == "sim"
+
+GOLD_STARTED_AT = datetime.now(timezone.utc)
+GOLD_STARTED_MONOTONIC = time.monotonic()
+GOLD_CHECKPOINT_TABLE = "`agro-soja`.bronze.ingestion_checkpoints"
+
+silver_versions = {}
+for silver_table in (
+    "`agro-soja`.silver.ibge_pam_soja",
+    "`agro-soja`.silver.bcb_sgs",
+    "`agro-soja`.silver.cepea_soja_paranagua",
+):
+    history = spark.sql(f"DESCRIBE HISTORY {silver_table} LIMIT 1").first()
+    silver_versions[silver_table] = int(history["version"])
+version_signature = hashlib.sha256(
+    repr(sorted(silver_versions.items())).encode("utf-8")
+).hexdigest()
+
+previous_gold = (
+    spark.table(GOLD_CHECKPOINT_TABLE)
+    .filter(
+        (F.col("source_id") == "gold")
+        & (F.col("period_key") == "refresh")
+    )
+    .first()
+)
+if (
+    previous_gold
+    and previous_gold.status == "success"
+    and previous_gold.file_hash == version_signature
+    and not REBUILD_GOLD
+):
+    print(
+        "Gold sem alterações nas versões Silver; reconstrução evitada. "
+        f"versões={silver_versions}"
+    )
+    dbutils.notebook.exit("Gold atualizado; nenhuma mudança Silver.")
+
+print(f"Gold será recalculada para versões Silver: {silver_versions}")
+
+# COMMAND ----------
+
 spark.sql("""
 CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_receita_por_hectare_safra
 COMMENT 'Receita bruta por hectare por UF e safra, cruzada com macro do pico da colheita'
@@ -977,8 +1027,6 @@ plt.close(fig)
 # MAGIC ## Visualizações de comercialização (Pergunta 3)
 # MAGIC No mapa, verde/vermelho destacam meses empatados entre os maiores/menores preços mensais da safra. O gráfico de payoff compara quadrantes com a média dos 12 meses; as frequências de acerto/erro são proporções das safras completas observadas, não previsões.
 
-# COMMAND ----------
-
 precos_comercializacao_grafico = coletar_dados_grafico(
     spark.table("`agro-soja`.gold.kpi_comercializacao_soja_mensal")
     .orderBy("ano_safra", "ordem_mes_safra"),
@@ -1553,3 +1601,59 @@ eixo_juros.grid(axis="y", alpha=0.25)
 fig.tight_layout()
 plt.show()
 plt.close(fig)
+
+# COMMAND ----------
+
+gold_completed_at = datetime.now(timezone.utc)
+gold_checkpoint = [(
+    "gold",
+    "refresh",
+    "rebuild quando as versões Delta Silver mudam",
+    "success",
+    GOLD_STARTED_AT,
+    gold_completed_at,
+    version_signature,
+    False,
+    gold_completed_at,
+)]
+gold_checkpoint_schema = T.StructType([
+    T.StructField("source_id", T.StringType(), False),
+    T.StructField("period_key", T.StringType(), False),
+    T.StructField("strategy", T.StringType(), False),
+    T.StructField("status", T.StringType(), False),
+    T.StructField("last_success_at", T.TimestampType(), False),
+    T.StructField("last_reconciled_at", T.TimestampType(), False),
+    T.StructField("file_hash", T.StringType(), True),
+    T.StructField("pending_reconciliation", T.BooleanType(), False),
+    T.StructField("updated_at", T.TimestampType(), False),
+])
+spark.createDataFrame(
+    gold_checkpoint,
+    gold_checkpoint_schema,
+).createOrReplaceTempView("gold_checkpoint_update")
+spark.sql(f"""
+    MERGE INTO {GOLD_CHECKPOINT_TABLE} AS t
+    USING gold_checkpoint_update AS s
+    ON t.source_id = s.source_id AND t.period_key = s.period_key
+    WHEN MATCHED THEN UPDATE SET
+      t.strategy = s.strategy,
+      t.status = s.status,
+      t.last_success_at = s.last_success_at,
+      t.last_reconciled_at = s.last_reconciled_at,
+      t.file_hash = s.file_hash,
+      t.pending_reconciliation = s.pending_reconciliation,
+      t.failure_message = NULL,
+      t.updated_at = s.updated_at
+    WHEN NOT MATCHED THEN INSERT (
+      source_id, period_key, strategy, status, last_success_at,
+      last_reconciled_at, file_hash, pending_reconciliation, updated_at
+    ) VALUES (
+      s.source_id, s.period_key, s.strategy, s.status, s.last_success_at,
+      s.last_reconciled_at, s.file_hash, s.pending_reconciliation, s.updated_at
+    )
+""")
+print(
+    f"Gold reconstruída em "
+    f"{time.monotonic() - GOLD_STARTED_MONOTONIC:.2f}s; "
+    f"assinatura Silver={version_signature}"
+)
