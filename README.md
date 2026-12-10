@@ -111,6 +111,57 @@ O Job `lakehouse-agro-soja-pipeline` executa sete tasks: Bronze IBGE, BCB e CEPE
 
 Se uma etapa falhar, abra os logs da task no Job. Verifique especialmente permissões no Unity Catalog, autenticação/perfil do CLI, acesso do workspace às APIs IBGE/BCB e a presença de exatamente um `.xls` CEPEA no volume de entrada. O pipeline pode ser executado novamente com os mesmos dados; Bronze/Silver foram implementadas para evitar duplicações em reprocessamentos idênticos.
 
+### Incrementalidade, reconciliação e reprocessamento
+
+O estado fica no Unity Catalog, independente por fonte/período, em
+`agro-soja.bronze.ingestion_checkpoints`; `ingestion_run_history` mantém o
+resultado, volume, requisições, duração e falhas das consultas. Os checkpoints
+são confirmados depois de gravar e validar a landing. A execução normal não
+significa imutabilidade: as fontes têm reconciliações próprias e podem ser
+forçadas pelo parâmetro
+`reconciliar_historico=sim`.
+
+- **IBGE SIDRA/PAM:** consulta somente anos ainda sem sucesso ou cuja
+  reconciliação venceu (365 dias no Job). O parâmetro
+  `reprocessar_periodo=AAAA` reconsulta um ano dentro do intervalo configurado.
+  Quando a PAM publicar um novo ano, inclua-o em `ano_fim` da task IBGE no
+  Bundle; o período consultado continua explícito e não assume publicação
+  antecipada da safra corrente.
+  Uma revisão gera um novo snapshot identificado pelo hash e permanece no
+  histórico Bronze.
+- **BCB SGS:** mantém checkpoints por série e mês; o Job reconsulta os dois
+  meses-calendário mais recentes (`lookback_meses=2`) e reconcilia meses
+  anteriores a cada 90 dias. O lookback é configurável e não substitui a
+  reconciliação histórica. Use `reprocessar_periodo=AAAA-MM` para todas as
+  séries ou `ID_DA_SERIE:AAAA-MM` para uma série.
+- **CEPEA XLS:** compara SHA-256 do conteúdo, não nome/caminho. Conteúdo
+  idêntico já registrado é ignorado; XLS revisado é arquivado em caminho
+  imutável, e somente snapshots JSON dos meses com dados diferentes são novos.
+  Informe `reprocessar_periodo=arquivo` para ler o XLS novamente.
+- **Volumes/Auto Loader:** snapshots de landing são imutáveis e o checkpoint
+  persistente do Auto Loader evita reler arquivos já observados. Arquivos XLS
+  originais também são preservados sob nome derivado do SHA-256.
+
+Na primeira execução, a Silver processa o histórico Bronze existente; depois,
+usa Delta Change Data Feed e `silver.processed_bronze_versions` para ler somente
+novos commits. O MERGE da Silver seleciona a versão pela captura mais recente,
+e falha explicitamente se duas versões conflitantes não tiverem uma ordem
+temporal confiável. Reexecuções repetem os mesmos MERGEs e só confirmam a versão
+Bronze depois da transformação. A retenção do Change Data Feed é configurada
+para 90 dias; uma indisponibilidade superior a esse período pode exigir uma
+reconstrução da Silver a partir da Bronze preservada (`rebuild_silver=sim`).
+
+Gold evita reconstrução quando as versões Delta das três tabelas Silver não
+mudaram. Como várias agregações históricas dependem de séries macro completas,
+uma mudança na Silver ainda provoca a reconstrução das tabelas Gold; a
+atualização seletiva por dependências/chaves permanece uma limitação a validar
+antes de alterar esses contratos. `rebuild_gold=sim` força a reconstrução mesmo
+quando as versões Silver não mudaram.
+
+Os parâmetros de consulta e reprocessamento podem ser informados na execução
+manual das tasks no Databricks Workflows. A reconciliação consulta novamente a
+fonte; ela não inventa um mecanismo de atualização que as APIs não oferecem.
+
 ---
 
 ## 1. Perguntas de Negócio, Resultados e APIs
