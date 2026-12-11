@@ -174,6 +174,18 @@ fonte; ela não inventa um mecanismo de atualização que as APIs não oferecem.
 
 ## 1. Perguntas de Negócio, Resultados e APIs
 
+### Perguntas e tabelas Gold que as respondem
+
+O notebook Gold materializa as respostas às três perguntas de negócio abaixo. As tabelas analíticas são criadas com `CREATE OR REPLACE TABLE` e documentadas com `COMMENT`.
+
+| Pergunta | Tabelas Gold que respondem |
+| :--- | :--- |
+| **P1 — Retenção:** em quais safras e UFs o ganho financeiro ou cambial estimado de postergar a venda supera o custo de oportunidade da Selic/CDI? | `kpi_custo_oportunidade_retencao` calcula as janelas pós-pico; `kpi_receita_por_hectare_safra` fornece o contexto de produção e câmbio. |
+| **P2 — Sazonalidade macro regional:** considerando o calendário de colheita de cada UF, quais meses têm condições historicamente mais favoráveis de câmbio e custo financeiro? | `kpi_bcb_mensal` resume as séries do BCB; `kpi_janela_colheita_uf_ano_mes` calcula os indicadores por UF/safra/mês; `kpi_sazonalidade_regional` compara os meses por região. |
+| **P3 — Comercialização CEPEA:** em quais meses e quadrantes da safra os preços apareceram repetidamente entre os mais altos ou mais baixos, e qual payoff médio foi observado? | `kpi_comercializacao_soja_mensal`, `kpi_janela_comercializacao_soja`, `kpi_payoff_comercializacao_por_safra` e `kpi_payoff_comercializacao_quadrante` respondem por mês, safra e quadrante. |
+
+As conferências de soma e contagem Gold/Silver são opcionais e ficam no notebook Silver: depois de atualizar Gold, execute `02_silver.py` com `validar_gold=sim`.
+
 ### Pergunta de negócio 1 — custo de oportunidade da retenção
 > **Em quais safras e estados brasileiros o ganho financeiro ou cambial de postergar a venda da soja supera o custo de oportunidade dos juros (Selic/CDI), considerando o calendário regional de colheita?**
 
@@ -206,7 +218,7 @@ O indicador de retenção usa a PTAX como **proxy cambial**, mantendo constante 
 | Sudeste | fev–mai | Abril (0,667; −0,984%; 0,7068% / 0,7064%) | Março (0,333; −1,342%; 0,7652% / 0,7648%) |
 | Sul | fev–jun | Abril e junho (empate; 0,625). Abr.: −0,984%; 0,7068% / 0,7064%. Jun.: −0,933%; 0,7451% / 0,7448%. | Março (0,250; −1,342%; 0,7652% / 0,7648%) |
 
-O score varia de 0 a 1 e combina igualmente o percentil da PTAX relativa (maior é melhor) e a média dos percentis inversos das taxas efetivas Selic/CDI (menores custos são melhores). As 10 safras tiveram dados macro completos para os meses listados. Os números acima foram recalculados a partir das APIs públicas do IBGE/BCB aplicando o calendário e as regras do projeto; a execução no workspace Databricks ainda precisa ser feita para confirmar as tabelas Gold no ambiente.
+O score varia de 0 a 1 e combina igualmente o percentil da PTAX relativa (maior é melhor) e a média dos percentis inversos das taxas efetivas Selic/CDI (menores custos são melhores). As 10 safras tiveram dados macro completos para os meses listados. Os números acima foram recalculados a partir das APIs públicas do IBGE/BCB aplicando o calendário e as regras do projeto; a conclusão das tasks no workspace não substitui a consulta às tabelas no catálogo nem a conferência opcional Gold/Silver (ver seções 6 e 7).
 
 O notebook `03_gold.py` também gera gráficos Matplotlib do calendário de colheita, receita por hectare na safra mais recente, score sazonal por região e indicadores macro mensais da safra mais recente. Para retenção, um painel combina: (1) a evolução anual do ganho cambial médio, a média do maior custo acumulado entre Selic e CDI em cada janela e a porcentagem de janelas que superaram ambas; (2) a frequência acumulada por UF, com percentual e contagem positiva/avaliada; e (3) um mapa de calor UF × safra, com os percentuais escritos nas células. No mapa, cinza significa que não há janela comparável.
 
@@ -253,7 +265,7 @@ O preço médio mensal mais alto ocorreu em março, novembro e fevereiro em **2 
 
 **Leitura do resultado:** P3 teve o maior preço médio e o maior payoff médio (+2,95%). P2 teve a maior frequência de payoff positivo (8 em 10 safras). P1 e P4 concentraram os meses mais baratos (5 em 10 safras cada); P2 e P3 não contiveram o mês mais barato em nenhuma das safras avaliadas. Assim, os dados históricos indicam maior exposição a preços baixos em P1/P4 e resultados médios mais favoráveis em P2/P3, sem garantir o comportamento de safras futuras.
 
-As frequências são contagens históricas das dez safras, não probabilidades futuras nem recomendação de venda. Se houver empate entre meses extremos, cada mês empatado é contado, portanto as frequências mensais podem somar mais de 100%. Os valores acima foram calculados localmente a partir do XLS fornecido; a execução no workspace ainda é necessária para materializar e conferir as tabelas Gold.
+As frequências são contagens históricas das dez safras, não probabilidades futuras nem recomendação de venda. Se houver empate entre meses extremos, cada mês empatado é contado, portanto as frequências mensais podem somar mais de 100%. Os valores acima foram calculados localmente a partir do XLS fornecido; a conclusão das tasks no workspace não confirma individualmente a presença e a reconciliação de cada tabela Gold no catálogo (ver seções 6 e 7).
 
 #### Fonte e licença
 
@@ -315,6 +327,7 @@ Camada Silver (Delta, contrato explícito e histórico versionado)
   ▼  [03_gold.py] Dimensão auxiliar de colheita + agregações e KPIs analíticos
 Camada Gold (Delta, pronta para consumo analítico / BI)
   ├── `agro-soja`.gold.dim_calendario_colheita_soja
+  ├── `agro-soja`.gold.kpi_bcb_mensal
   ├── `agro-soja`.gold.kpi_receita_por_hectare_safra
   ├── `agro-soja`.gold.kpi_custo_oportunidade_retencao
   ├── `agro-soja`.gold.kpi_janela_colheita_uf_ano_mes
@@ -327,23 +340,44 @@ Camada Gold (Delta, pronta para consumo analítico / BI)
 
 ### Orquestração no Databricks (`databricks.yml`)
 
-O bundle define o Job **`lakehouse-agro-soja-pipeline`** com 7 tasks interdependentes:
+O bundle define o Job **`lakehouse-agro-soja-pipeline`** com 7 tasks e `max_concurrent_runs=1`. O DAG declarado é:
 
-```text
-bronze_ibge  ──▶ silver_ibge  ──┐
-bronze_bcb   ──▶ silver_bcb   ──┼──▶ gold
-bronze_cepea ──▶ silver_cepea ──┘
+```mermaid
+flowchart LR
+  BI["bronze_ibge"]
+  BB["bronze_bcb"]
+  BC["bronze_cepea"]
+  SI["silver_ibge"]
+  SB["silver_bcb"]
+  SC["silver_cepea"]
+  G["gold"]
+
+  BI -->|ALL_DONE| BB
+  BB -->|ALL_DONE| BC
+  BI -->|ALL_SUCCESS padrão| SI
+  BB -->|ALL_DONE| SB
+  SI -->|ALL_DONE| SB
+  BC -->|ALL_DONE| SC
+  SB -->|ALL_DONE| SC
+  BI -->|ALL_SUCCESS padrão| G
+  BB -->|ALL_SUCCESS padrão| G
+  BC -->|ALL_SUCCESS padrão| G
+  SI -->|ALL_SUCCESS padrão| G
+  SB -->|ALL_SUCCESS padrão| G
+  SC -->|ALL_SUCCESS padrão| G
 ```
 
-| Task | Notebook | Parâmetros principais |
-| :--- | :--- | :--- |
-| `bronze_ibge` | `notebooks/01_bronze_ingestao.py` | `fonte=ibge`, `ano_inicio=2016`, `ano_fim=2025`, `extrair=sim` |
-| `bronze_bcb` | `notebooks/01_bronze_ingestao.py` | `fonte=bcb`, `ano_inicio=2016`, `ano_fim=2025`, `mes_inicio=1`, `mes_fim=12`, `extrair=sim` |
-| `bronze_cepea` | `notebooks/01_bronze_ingestao.py` | `fonte=cepea`, safras `2016`–`2025` (preços até fev/2026), XLS previamente enviado ao volume; ambiente serverless com `xlrd==2.0.1` |
-| `silver_ibge` | `notebooks/02_silver.py` | `fonte=ibge` |
-| `silver_bcb` | `notebooks/02_silver.py` | `fonte=bcb` |
-| `silver_cepea` | `notebooks/02_silver.py` | `fonte=cepea` |
-| `gold` | `notebooks/03_gold.py` | aguarda as três tasks Silver |
+`ALL_DONE` significa que a task pode iniciar quando suas dependências terminarem, mesmo se alguma falhar. Tasks sem `run_if` explícito usam `ALL_SUCCESS`. A task Gold depende explicitamente das seis tasks Bronze/Silver.
+
+| Task | Notebook | Dependências e condição | Parâmetros principais |
+| :--- | :--- | :--- | :--- |
+| `bronze_ibge` | `notebooks/01_bronze_ingestao.py` | — | `fonte=ibge`, `ano_inicio=2016`, `ano_fim=2025`, `extrair=sim` |
+| `bronze_bcb` | `notebooks/01_bronze_ingestao.py` | `bronze_ibge` (`ALL_DONE`) | `fonte=bcb`, `ano_inicio=2016`, `mes_inicio=1`, `lookback_meses=2`, `extrair=sim` |
+| `bronze_cepea` | `notebooks/01_bronze_ingestao.py` | `bronze_bcb` (`ALL_DONE`) | `fonte=cepea`, safras `2016`–`2025`; XLS previamente enviado; ambiente serverless com `xlrd==2.0.1` |
+| `silver_ibge` | `notebooks/02_silver.py` | `bronze_ibge` (`ALL_SUCCESS`, padrão) | `fonte=ibge` |
+| `silver_bcb` | `notebooks/02_silver.py` | `bronze_bcb` e `silver_ibge` (`ALL_DONE`) | `fonte=bcb` |
+| `silver_cepea` | `notebooks/02_silver.py` | `bronze_cepea` e `silver_bcb` (`ALL_DONE`) | `fonte=cepea` |
+| `gold` | `notebooks/03_gold.py` | As seis tasks anteriores (`ALL_SUCCESS`, padrão) | — |
 
 O Job separado **`lakehouse-agro-soja-setup-cepea`** executa `notebooks/00_setup.py` para criar o catálogo e os recursos necessários ao upload da planilha CEPEA. Execute-o antes do upload com `databricks bundle run setup_cepea -t dev -p agro-soja`.
 
@@ -449,23 +483,19 @@ O notebook relê a Bronze completa, mas não apaga nem sobrescreve a Silver. Sem
 
 ## 6. Conferências entre Camadas
 
-Cada notebook possui uma etapa explícita de reconciliação executada ao final do processamento:
+As conferências Landing/fonte e Silver/Bronze fazem parte do processamento das respectivas camadas. A conferência Gold/Silver é opcional e deve ser executada manualmente no notebook Silver depois de atualizar Gold, usando `validar_gold=sim`.
 
 | Conferência | O que é comparado no código | Resultado observado |
 | :--- | :--- | :--- |
 | **Landing vs fonte** (`01_bronze_ingestao.py`) | Contagem retornada pelas APIs IBGE/BCB ou quantidade de observações lidas do XLS CEPEA vs soma dos registros JSON da fatia atual na landing (`conferir_landing()`, descontando o cabeçalho SIDRA). Divergência falha a task. | • IBGE: API = `[X]` \| Landing = `[X]`<br>• BCB: API = `[Y]` \| Landing = `[Y]`<br>• CEPEA: XLS = `[Z]` \| JSONs Landing = `[Z]` |
 | **Silver vs Bronze** (`02_silver.py`) | Quantidade de chaves distintas válidas após filtro de escopo (`bronze_chaves`) vs contagem de linhas na tabela Silver (`silver_linhas`), considerando as exclusões de DQ. | • IBGE: `bronze_chaves=[X]`, `silver_linhas=[X]`<br>• BCB: `bronze_chaves=[Y]`, `silver_linhas=[Y]`<br>• CEPEA: `bronze_chaves=[Z]`, `silver_linhas=[Z]` |
-| **Gold vs Silver** (`03_gold.py`) | Para IBGE, soma e contagem da receita na Silver e KPI Gold (arredondamento e escopo das 21 UFs documentados). Para CEPEA, soma dos preços diários e número de cotações Silver contra a soma mensal não arredondada e a contagem Gold. Divergência CEPEA falha a task. | • IBGE: Silver=`[X]`, `[N]` linhas \| Gold=`[Y]`, `[M]` linhas<br>• CEPEA: Silver=`[S]`, `[N]` cotações \| Gold=`[G]`, `[M]` cotações |
+| **Gold vs Silver** (`02_silver.py`, `validar_gold=sim`) | **IBGE:** soma do valor da produção e contagem, comparando Silver restrita às UFs da dimensão de calendário com `kpi_receita_por_hectare_safra`.<br>**BCB:** soma dos valores e contagem de observações por série (11/Selic, 12/CDI e 10813/PTAX), comparando `silver.bcb_sgs` com `gold.kpi_bcb_mensal`.<br>**CEPEA:** soma das cotações diárias e contagem na Silver contra a soma diária preservada e a contagem agregada em `gold.kpi_comercializacao_soja_mensal`. Divergências geram erro explícito. | A execução imprime os valores Silver e Gold de cada fonte/série e falha se houver divergência. A conferência precisa ser executada manualmente após atualizar Gold; o status verde da task Gold não significa que ela foi executada. |
 
 ---
 
 ## 7. Execução do Job (Todas as Tasks Verdes)
 
-> **Print do Job `lakehouse-agro-soja-pipeline`**:
->
-> *Adicione a captura de tela do Databricks Workflows (com as 7 tasks verdes: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea`, `gold`) em `docs/job-run-sucesso.png` e descomente a linha abaixo:*
->
-> `![Execução bem-sucedida do Job lakehouse-agro-soja-pipeline](docs/job-run-sucesso.png)`
+O run Databricks compartilhado **`883848556585138`** concluiu com sucesso as sete tasks do Job `lakehouse-agro-soja-pipeline` em Serverless: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea` e `gold`. O run confirma o status das tasks, mas não é uma consulta de auditoria da presença, conteúdo ou reconciliação de cada tabela no Unity Catalog. A tabela `gold.kpi_bcb_mensal`, adicionada ao código atual, não foi confirmada nesse run.
 
 ---
 
