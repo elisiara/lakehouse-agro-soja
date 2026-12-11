@@ -545,7 +545,7 @@ As conferências Landing/fonte e Silver/Bronze fazem parte do processamento das 
 
 ## 7. Execução do Job (Todas as Tasks Verdes)
 
-Segue imagen do run do Job no Databricks com todas as sete tasks concluidas com sucesso(verdes) : `lakehouse-agro-soja-pipeline` em Serverless: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea` e `gold`.
+Segue imagem do run do Job no Databricks com todas as sete tasks concluidas com sucesso(verdes) : `lakehouse-agro-soja-pipeline` em Serverless: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea` e `gold`.
 
 ![Run do Job lakehouse-agro-soja-pipeline com todas as tasks verdes](images/lakehouse-agro-soja-pipeline-run-all-jobs-verde.png)
 
