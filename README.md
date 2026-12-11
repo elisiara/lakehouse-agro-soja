@@ -379,39 +379,45 @@ O Job separado **`lakehouse-agro-soja-setup-cepea`** executa `notebooks/00_setup
 
 ## 4. Regras de Data Quality (Silver)
 
-O notebook [02_silver.py](notebooks/02_silver.py) avalia regras de escopo e qualidade antes do `MERGE`, imprime a contagem de linhas que violam cada regra e aplica o tratamento definido abaixo. No CEPEA, o escopo Bronze/Gold é março/2016–fevereiro/2026; negativos não são rejeitados por sinal.
+O notebook [02_silver.py](notebooks/02_silver.py) avalia regras de escopo e qualidade antes do `MERGE`, imprime a contagem de linhas que violam cada regra e aplica o tratamento definido abaixo. As linhas inválidas são excluídas da Silver; não são marcadas nem fazem o Job falhar. Chaves repetidas são contadas como **todas as linhas pertencentes a grupos com mais de uma versão** (não apenas as linhas excedentes) e resolvidas por `latest_version`, que mantém a captura mais recente.
+
+As contagens abaixo vêm de uma leitura integral, somente leitura, das tabelas Bronze em **2026-12-11**. No Job incremental, os números do log referem-se ao lote de mudanças; `rebuild_silver=sim` faz a avaliação sobre a Bronze completa e também executa o `MERGE`. Os limites numéricos são faixas de sanidade com margem sobre a distribuição observada: IBGE (`quantidade_ton` 0–50.175.032, `area_colhida_ha` 0–12.788.611, `rendimento_kg_ha` 0–4.208), BCB Selic/CDI (0,007469–0,055131) e PTAX (3,050400–6,208000). O notebook imprime essas distribuições no lote avaliado. No CEPEA, a faixa observada foi R$ 64,25–R$ 207,14; não há regra de positividade.
 
 ### IBGE (`silver_ibge`)
-*(Pré-filtro de escopo: linhas de cabeçalho do SIDRA, códigos não numéricos ou ano divergente da partição são descartados antes do pivot e reportados em `Escopo IBGE`.)*
+*Pré-filtro: linhas de cabeçalho SIDRA, códigos não numéricos e ano divergente da partição são descartados e reportados em `Escopo IBGE`. A Bronze tinha 2.943 linhas; 2.160 entraram no escopo e formaram 540 linhas após o pivot. As contagens de DQ abaixo usam essas 540 linhas; 270 chaves estavam repetidas em duas versões cada e a Silver resultante tem 270 linhas sem chave duplicada.*
 
-| Regra | Condição verificada no notebook | Ação aplicada | Linhas violadas (última execução) |
+| Regra | Condição verificada no notebook | Decisão aplicada | Linhas violadas (snapshot integral) |
 | :--- | :--- | :--- | :--- |
-| **Chave nula** | `codigo_uf IS NULL OR ano_safra IS NULL` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_ibge]` |
-| **Chave repetida** | Mais de 1 linha com mesmo `(codigo_uf, ano_safra)` | Contabilizada e **deduplicada** via `dropDuplicates(["codigo_uf", "ano_safra"])` | `[Preencher com log da task silver_ibge]` |
-| **Valores fora do intervalo plausível** | `quantidade_ton` nulo ou fora de `[0, 1.000.000.000]`; `area_colhida_ha` nulo ou fora de `[0, 100.000.000]`; `rendimento_kg_ha` nulo ou fora de `[0, 12.000]` | **Excluída** antes do `MERGE` (inclui UFs/anos com marcador `..` convertido para `NULL`) | `[Preencher com log da task silver_ibge]` |
-| **Ano futuro** | `ano_safra > year(current_date())` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_ibge]` |
+| **Chave nula** | `codigo_uf IS NULL OR ano_safra IS NULL` | **Excluída** antes do `MERGE`; Job continua | **0 / 540** |
+| **Chave repetida** | Mais de 1 linha com mesmo `(codigo_uf, ano_safra)` | Mantém a versão mais recente via `latest_version` | **540 / 540** (270 chaves repetidas) |
+| **Valores fora do intervalo plausível** | `quantidade_ton` nulo ou fora de `[0, 100.000.000]`; `area_colhida_ha` nulo ou fora de `[0, 30.000.000]`; `rendimento_kg_ha` nulo ou fora de `[0, 6.000]` | **Excluída** antes do `MERGE`; Job continua | **0 / 540** |
+| **Ano futuro** | `ano_safra > year(current_date())` | **Excluída** antes do `MERGE`; Job continua | **0 / 540** |
 
 ### BCB (`silver_bcb`)
 
-| Regra | Condição verificada no notebook | Ação aplicada | Linhas violadas (última execução) |
+*A Bronze tinha 15.861 linhas, todas das séries configuradas. Depois da deduplicação, a Silver tem 8.236 chaves sem repetição.*
+
+| Regra | Condição verificada no notebook | Decisão aplicada | Linhas violadas (snapshot integral) |
 | :--- | :--- | :--- | :--- |
-| **Chave nula** | `series_id IS NULL OR data_referencia IS NULL` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_bcb]` |
-| **Chave repetida** | Mais de 1 linha com mesmo `(series_id, data_referencia)` | Contabilizada e **deduplicada** via `dropDuplicates(["series_id", "data_referencia"])` | `[Preencher com log da task silver_bcb]` |
-| **Valor fora do intervalo plausível** | `valor IS NULL`; para PTAX (`10813`) fora de `[0.01, 100]`; para Selic/CDI (`11`, `12`) fora de `[-1, 100]` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_bcb]` |
-| **Data futura** | `data_referencia > current_date()` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_bcb]` |
+| **Chave nula** | `series_id IS NULL OR data_referencia IS NULL` | **Excluída** antes do `MERGE`; Job continua | **0 / 15.861** |
+| **Chave repetida** | Mais de 1 linha com mesmo `(series_id, data_referencia)` | Mantém a versão mais recente via `latest_version` | **15.235 / 15.861** (7.610 chaves repetidas; até 3 versões por chave) |
+| **Valor fora do intervalo plausível** | `valor IS NULL`; PTAX (`10813`) fora de `[0.01, 20]`; Selic/CDI (`11`, `12`) fora de `[-1, 1]` | **Excluída** antes do `MERGE`; Job continua | **0 / 15.861** |
+| **Data futura** | `data_referencia > current_date()` | **Excluída** antes do `MERGE`; Job continua | **0 / 15.861** |
 
 ### CEPEA/ESALQ Paranaguá (`silver_cepea_paranagua`)
 
-| Regra | Condição verificada no notebook | Ação aplicada | Linhas violadas (última execução) |
-| :--- | :--- | :--- | :--- |
-| **Fora do escopo** | Data anterior a `2016-03-01`, posterior a `2026-02-28` ou não convertível para DATE | **Excluída** da Silver; total Bronze, dentro e fora do período são impressos | `[Preencher com log da task silver_cepea]` |
-| **Chave nula** | `data_referencia IS NULL OR indicador IS NULL` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_cepea]` |
-| **Chave repetida** | Mais de 1 snapshot para `(indicador, data_referencia)` | Conta todas as linhas das chaves repetidas; mantém o `capturado_em` mais recente e faz `MERGE` pela chave | `[Preencher com log da task silver_cepea]` |
-| **Preço BRL não convertível** | `try_cast(valor_brl_saca60kg AS DECIMAL(18,2)) IS NULL` | **Excluída** antes do `MERGE`; zero e números negativos não são rejeitados por sinal | `[Preencher com log da task silver_cepea]` |
-| **Captura inválida** | `try_cast(capturado_em AS TIMESTAMP) IS NULL` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_cepea]` |
-| **Data futura** | `data_referencia > current_date()` | **Excluída** antes do `MERGE` | `[Preencher com log da task silver_cepea]` |
+*As 4.988 linhas da Bronze estavam dentro do escopo; eram dois snapshots para cada uma das 2.494 datas. A Silver resultante tem 2.494 linhas e nenhuma chave duplicada.*
 
-No XLS anexado, o recorte contém 2.494 datas cotadas (março/2016–fevereiro/2026), preços de R$ 64,25 a R$ 207,14 e nenhum zero ou negativo. A Silver imprime a distribuição observada do Bronze novamente; não aplica regra de positividade, para não descartar valores negativos numéricos válidos.
+| Regra | Condição verificada no notebook | Decisão aplicada | Linhas violadas (snapshot integral) |
+| :--- | :--- | :--- | :--- |
+| **Fora do escopo** | Data anterior a `2016-03-01`, posterior a `2026-02-28` ou não convertível para DATE | **Excluída** da Silver; Job continua | **0 / 4.988** |
+| **Chave nula** | `data_referencia IS NULL OR indicador IS NULL` | **Excluída** antes do `MERGE`; Job continua | **0 / 4.988** |
+| **Chave repetida** | Mais de 1 snapshot para `(indicador, data_referencia)` | Mantém o `capturado_em` mais recente via `latest_version` | **4.988 / 4.988** (2.494 chaves repetidas) |
+| **Preço BRL não convertível** | `try_cast(valor_brl_saca60kg AS DECIMAL(18,2)) IS NULL` | **Excluída** antes do `MERGE`; Job continua. Zero e negativos são preservados | **0 / 4.988** |
+| **Captura inválida** | `try_cast(capturado_em AS TIMESTAMP) IS NULL` | **Excluída** antes do `MERGE`; Job continua | **0 / 4.988** |
+| **Data futura** | `data_referencia > current_date()` | **Excluída** antes do `MERGE`; Job continua | **0 / 4.988** |
+
+Nos três casos, os números de chaves repetidas contabilizam todas as linhas dos grupos duplicados; `latest_version` escolhe uma versão para a Silver. No XLS CEPEA, o recorte contém 2.494 datas cotadas (março/2016–fevereiro/2026), preços de R$ 64,25 a R$ 207,14 e nenhum zero ou negativo. A regra verifica conversibilidade, não sinal, para não descartar valores numéricos negativos válidos.
 
 > **Falhas estruturais**: erros de requisição não recuperáveis após 5 tentativas ou falhas de schema/contrato interrompem a task e falham o Job.
 

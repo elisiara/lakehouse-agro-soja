@@ -103,6 +103,13 @@ REBUILD_SILVER = dbutils.widgets.get("rebuild_silver") == "sim"
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Tratamento das violações
+# MAGIC
+# MAGIC As violações de chave, faixa numérica e data futura são contadas antes do `MERGE`. Linhas inválidas são excluídas da Silver e não fazem o Job falhar nem recebem uma marca. Chaves repetidas são contadas como todas as linhas pertencentes a grupos repetidos; `latest_version` mantém a captura mais recente, com desempate por ingestão e arquivo. No CEPEA, preço zero ou negativo continua válido quando conversível.
+
+# COMMAND ----------
+
 def add_missing_columns(table_name, columns):
     existing_columns = set(spark.table(table_name).columns)
     for column_name, data_type in columns:
@@ -146,7 +153,10 @@ def contar_chaves_duplicadas(df, chaves):
         .select(*chaves)
     )
     linhas_duplicadas = df.join(chaves_duplicadas, chaves, "left_semi").count()
-    print(f"chave repetida ({' + '.join(chaves)}): {linhas_duplicadas} linhas")
+    print(
+        f"chave repetida ({' + '.join(chaves)}): "
+        f"{linhas_duplicadas} linhas pertencentes a chaves repetidas"
+    )
 
 
 def bronze_changes(source_id, table_name):
@@ -364,13 +374,28 @@ def silver_ibge():
             F.col("rendimento_kg_ha").cast("string")), 256)
     )
 
+    distribuicao = pivotado.agg(
+        F.min("quantidade_ton").alias("quantidade_min"),
+        F.max("quantidade_ton").alias("quantidade_max"),
+        F.min("area_colhida_ha").alias("area_min"),
+        F.max("area_colhida_ha").alias("area_max"),
+        F.min("rendimento_kg_ha").alias("rendimento_min"),
+        F.max("rendimento_kg_ha").alias("rendimento_max"),
+    ).first()
+    print(
+        "Distribuição observada IBGE no lote: "
+        f"quantidade_ton={distribuicao.quantidade_min}..{distribuicao.quantidade_max}, "
+        f"area_colhida_ha={distribuicao.area_min}..{distribuicao.area_max}, "
+        f"rendimento_kg_ha={distribuicao.rendimento_min}..{distribuicao.rendimento_max}"
+    )
+
     fora_intervalo = (
         F.col("quantidade_ton").isNull()
-        | ~F.col("quantidade_ton").between(0, 1_000_000_000)
+        | ~F.col("quantidade_ton").between(0, 100_000_000)
         | F.col("area_colhida_ha").isNull()
-        | ~F.col("area_colhida_ha").between(0, 100_000_000)
+        | ~F.col("area_colhida_ha").between(0, 30_000_000)
         | F.col("rendimento_kg_ha").isNull()
-        | ~F.col("rendimento_kg_ha").between(0, 12_000)
+        | ~F.col("rendimento_kg_ha").between(0, 6_000)
     )
     regras = [
         ("chave nula", F.col("codigo_uf").isNull() | F.col("ano_safra").isNull()),
@@ -452,8 +477,13 @@ def silver_bcb():
     fonte = (dados_para_validacao
         .select(
             F.col("series_id").cast("string").alias("series_id"),
-            F.to_date(F.col("data"), "dd/MM/yyyy").alias("data_referencia"),
-            F.regexp_replace(F.col("valor").cast("string"), ",", ".").cast("decimal(18,6)").alias("valor"),
+            F.expr(
+                "CAST(try_to_timestamp(data, 'dd/MM/yyyy') AS DATE)"
+            ).alias("data_referencia"),
+            F.expr(
+                "try_cast(regexp_replace(CAST(valor AS STRING), ',', '.') "
+                "AS DECIMAL(18,6))"
+            ).alias("valor"),
             F.col("_ingested_at"),
             F.col("_source_file"),
             F.to_timestamp(F.col("_source_captured_at")).alias("_source_captured_at"),
@@ -463,10 +493,27 @@ def silver_bcb():
             F.sha2(F.concat_ws("|",F.col("series_id"),F.col("data_referencia").cast("string"),F.col("valor").cast("string")),256))
     )
 
+    distribuicoes = (
+        fonte.groupBy("series_id")
+        .agg(
+            F.count("*").alias("linhas"),
+            F.min("valor").alias("valor_min"),
+            F.max("valor").alias("valor_max"),
+        )
+        .orderBy("series_id")
+        .collect()
+    )
+    for distribuicao in distribuicoes:
+        print(
+            f"Distribuição observada BCB no lote, série {distribuicao.series_id}: "
+            f"{distribuicao.linhas} linhas, "
+            f"valor={distribuicao.valor_min}..{distribuicao.valor_max}"
+        )
+
     fora_intervalo = (
         F.col("valor").isNull()
-        | ((F.col("series_id") == "10813") & ~F.col("valor").between(0.01, 100))
-        | (F.col("series_id").isin("11", "12") & ~F.col("valor").between(-1, 100))
+        | ((F.col("series_id") == "10813") & ~F.col("valor").between(0.01, 20))
+        | (F.col("series_id").isin("11", "12") & ~F.col("valor").between(-1, 1))
     )
     regras = [
         ("chave nula", F.col("series_id").isNull() | F.col("data_referencia").isNull()),
