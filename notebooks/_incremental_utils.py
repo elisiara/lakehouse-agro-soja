@@ -89,16 +89,22 @@ def bcb_months_to_process(
         year, month_zero = divmod(index, 12)
         periods.append((year, month_zero + 1))
 
+    current_index = _month_index(now.year, now.month)
     if requested_period:
         year_text, month_text = requested_period.split("-")
         requested = (int(year_text), int(month_text))
         if requested not in periods:
             raise ValueError(f"Período BCB {requested_period} fora do intervalo.")
+        if _month_index(*requested) > current_index:
+            raise ValueError(
+                f"Período BCB {requested_period} ainda não está disponível."
+            )
         return [requested]
 
-    current_index = _month_index(now.year, now.month)
     selected = []
     for year, month in periods:
+        if _month_index(year, month) > current_index:
+            continue
         key = f"{year:04d}-{month:02d}"
         state = checkpoints.get(key, {})
         is_recent = 0 <= current_index - _month_index(year, month) < lookback_months
@@ -113,3 +119,23 @@ def bcb_months_to_process(
 
 def last_day_of_month(year, month):
     return date(year, month, monthrange(year, month)[1])
+
+
+def bcb_query_end_date(year, month, now):
+    today = now.date() if isinstance(now, datetime) else now
+    month_start = date(year, month, 1)
+    if today < month_start:
+        raise ValueError(
+            f"Período BCB {year:04d}-{month:02d} ainda não está disponível."
+        )
+    return min(last_day_of_month(year, month), today)
+
+
+def bcb_fallback_end_date(year, month, end_date):
+    previous_day = end_date - timedelta(days=1)
+    if previous_day < date(year, month, 1):
+        raise ValueError(
+            f"BCB retornou HTTP 304 para {year:04d}-{month:02d}; "
+            "não há um dia anterior para consultar dentro do mês."
+        )
+    return previous_day

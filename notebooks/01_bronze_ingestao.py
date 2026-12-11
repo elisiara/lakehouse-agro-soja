@@ -74,6 +74,7 @@ import os
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import requests
 from pyspark.sql import functions as F
@@ -127,24 +128,82 @@ API_REQUESTS = 0
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("fonte", "ibge", list(FONTES))
+# MAGIC %md
+# MAGIC ## Parâmetros desta execução
+# MAGIC
+# MAGIC A fonte selecionada determina automaticamente o caminho da landing, o
+# MAGIC checkpoint e a tabela Bronze. Esses caminhos não são editáveis nos
+# MAGIC widgets. Os demais parâmetros controlam o intervalo consultado e a
+# MAGIC estratégia incremental; alguns se aplicam somente a determinadas fontes.
+# MAGIC
+# MAGIC | Widget | Uso |
+# MAGIC | --- | --- |
+# MAGIC | `fonte` | Define automaticamente landing, checkpoint e tabela Bronze: `ibge` → `landing/ibge` e `ibge_pam_soja_raw`; `bcb` → `landing/bcb` e `bcb_sgs_raw`; `cepea` → `landing/cepea/paranagua/json` e `cepea_soja_paranagua_raw`. |
+# MAGIC | `ano_inicio`, `ano_fim` | Limites do período. IBGE usa anos civis; CEPEA usa safras de março a fevereiro; BCB usa anos civis. |
+# MAGIC | `mes_inicio`, `mes_fim` | Limites mensais de consulta do BCB (1 a 12). Não alteram o intervalo de IBGE nem de CEPEA. |
+# MAGIC | `lookback_meses` | Quantos meses recentes o BCB consulta novamente em cada execução. |
+# MAGIC | `reconciliar_apos_dias` | Intervalo mínimo, em dias, para reconciliar períodos já carregados (IBGE e BCB). |
+# MAGIC | `reprocessar_periodo` | Reprocessamento pontual: IBGE `AAAA`; BCB `AAAA-MM` ou `ID_DA_SERIE:AAAA-MM`; CEPEA `arquivo`. Deixe vazio para a execução incremental normal. |
+# MAGIC | `reconciliar_historico` | Somente IBGE e BCB: `sim` força a reconciliação histórica; `nao` mantém a estratégia incremental configurada. |
+# MAGIC | `extrair` | `sim` consulta a fonte e grava snapshots na landing (no CEPEA, lê o XLS enviado); `nao` reutiliza os arquivos já existentes na landing. |
+
+# COMMAND ----------
+
+dbutils.widgets.dropdown(
+    "fonte",
+    "ibge",
+    list(FONTES),
+    "Fonte (define landing, checkpoint e tabela Bronze)",
+)
 FONTE = dbutils.widgets.get("fonte")
 NOW_UTC = datetime.now(timezone.utc)
-dbutils.widgets.text("ano_inicio", "2016")
+dbutils.widgets.text(
+    "ano_inicio",
+    "2016",
+    "Ano inicial (IBGE/BCB: ano civil; CEPEA: safra)",
+)
 dbutils.widgets.text(
     "ano_fim",
     str(NOW_UTC.year if FONTE == "bcb" else 2025),
+    "Ano final (IBGE/BCB: ano civil; CEPEA: safra)",
 )
-dbutils.widgets.text("mes_inicio", "1")
+dbutils.widgets.text(
+    "mes_inicio",
+    "1",
+    "Mês inicial (somente BCB, de 1 a 12)",
+)
 dbutils.widgets.text(
     "mes_fim",
     str(NOW_UTC.month if FONTE == "bcb" else 12),
+    "Mês final (somente BCB, de 1 a 12)",
 )
-dbutils.widgets.text("lookback_meses", "2")
-dbutils.widgets.text("reconciliar_apos_dias", "365")
-dbutils.widgets.text("reprocessar_periodo", "")
-dbutils.widgets.dropdown("reconciliar_historico", "nao", ["sim", "nao"])
-dbutils.widgets.dropdown("extrair", "sim", ["sim", "nao"])
+dbutils.widgets.text(
+    "lookback_meses",
+    "2",
+    "Meses recentes a reconsultar (somente BCB)",
+)
+dbutils.widgets.text(
+    "reconciliar_apos_dias",
+    "365",
+    "Dias entre reconciliações de períodos carregados (IBGE/BCB)",
+)
+dbutils.widgets.text(
+    "reprocessar_periodo",
+    "",
+    "Reprocessamento pontual (formato depende da fonte; vazio = normal)",
+)
+dbutils.widgets.dropdown(
+    "reconciliar_historico",
+    "nao",
+    ["sim", "nao"],
+    "Forçar reconciliação histórica (somente IBGE/BCB)",
+)
+dbutils.widgets.dropdown(
+    "extrair",
+    "sim",
+    ["sim", "nao"],
+    "Buscar a fonte e gravar snapshots na landing",
+)
 
 ANO_INICIO = int(dbutils.widgets.get("ano_inicio"))
 ANO_FIM = int(dbutils.widgets.get("ano_fim"))
@@ -368,6 +427,11 @@ def chamar(url, params=None, tentativas=5):
     for tentativa in range(tentativas):
         API_REQUESTS += 1
         resposta = requests.get(url, params=params, timeout=120)
+        if resposta.status_code == 304:
+            raise requests.HTTPError(
+                f"Resposta HTTP 304 sem corpo de {resposta.url}",
+                response=resposta,
+            )
         if resposta.status_code == 429 or resposta.status_code >= 500:
             espera = 2 ** tentativa
             print(f"{resposta.status_code}: nova tentativa em {espera}s")
@@ -481,6 +545,7 @@ def extrair_ibge():
 
 def extrair_bcb():
     global TOTAL_FONTE
+    agora_bcb = datetime.now(ZoneInfo("America/Sao_Paulo"))
     series = {
         "11": "selic",
         "12": "cdi",
@@ -519,7 +584,7 @@ def extrair_bcb():
             ANO_FIM,
             MES_FIM,
             estados_serie,
-            datetime.now(timezone.utc),
+            agora_bcb,
             LOOKBACK_MESES,
             RECONCILIAR_APOS_DIAS,
             requested_period=periodo_solicitado,
@@ -535,15 +600,32 @@ def extrair_bcb():
             started_at = datetime.now(timezone.utc)
             update_checkpoint(period_key, strategy, "running")
             api_before = API_REQUESTS
-            ultimo_dia = last_day_of_month(ano, mes).day
+            data_final = bcb_query_end_date(ano, mes, agora_bcb)
             params = {
                 "formato": "json",
                 "dataInicial": f"01/{mes:02d}/{ano}",
-                "dataFinal": f"{ultimo_dia:02d}/{mes:02d}/{ano}",
+                "dataFinal": data_final.strftime("%d/%m/%Y"),
             }
             url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series_id}/dados"
             try:
-                resposta = chamar(url, params=params)
+                try:
+                    resposta = chamar(url, params=params)
+                except requests.HTTPError as erro:
+                    if (
+                        erro.response is None
+                        or erro.response.status_code != 304
+                        or (ano, mes) != (agora_bcb.year, agora_bcb.month)
+                    ):
+                        raise
+                    data_final = bcb_fallback_end_date(
+                        ano, mes, data_final
+                    )
+                    params["dataFinal"] = data_final.strftime("%d/%m/%Y")
+                    print(
+                        f"BCB {nome} recebeu HTTP 304; "
+                        f"tentando novamente até {params['dataFinal']}"
+                    )
+                    resposta = chamar(url, params=params)
                 payload = resposta.json()
                 recebidos = len(payload)
                 capturado_em = datetime.now(timezone.utc).isoformat(

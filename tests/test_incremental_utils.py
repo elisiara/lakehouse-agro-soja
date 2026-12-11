@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from notebooks._incremental_utils import (
+    bcb_fallback_end_date,
+    bcb_query_end_date,
     bcb_months_to_process,
     ibge_years_to_process,
     sha256_hex,
@@ -98,6 +100,41 @@ class IncrementalPlanningTests(unittest.TestCase):
             bcb_months_to_process(
                 2025, 1, 2026, 12, {}, self.now, 2, 365,
                 requested_period="2024-12",
+            )
+
+    def test_bcb_does_not_schedule_future_months(self):
+        self.assertEqual(
+            bcb_months_to_process(
+                2026, 11, 2027, 2, {}, self.now, 2, 365,
+            ),
+            [(2026, 11), (2026, 12)],
+        )
+        with self.assertRaisesRegex(ValueError, "ainda não está disponível"):
+            bcb_months_to_process(
+                2026, 11, 2027, 2, {}, self.now, 2, 365,
+                requested_period="2027-01",
+            )
+
+    def test_bcb_query_end_date_caps_current_month_to_today(self):
+        self.assertEqual(
+            bcb_query_end_date(2026, 12, self.now),
+            self.now.date(),
+        )
+        self.assertEqual(
+            bcb_query_end_date(2026, 11, self.now),
+            datetime(2026, 11, 30).date(),
+        )
+        with self.assertRaisesRegex(ValueError, "ainda não está disponível"):
+            bcb_query_end_date(2027, 1, self.now)
+
+    def test_bcb_304_fallback_uses_previous_day_and_stays_in_month(self):
+        self.assertEqual(
+            bcb_fallback_end_date(2026, 12, datetime(2026, 12, 11).date()),
+            datetime(2026, 12, 10).date(),
+        )
+        with self.assertRaisesRegex(ValueError, "não há um dia anterior"):
+            bcb_fallback_end_date(
+                2026, 12, datetime(2026, 12, 1).date()
             )
 
     def test_sha256_is_content_based(self):
