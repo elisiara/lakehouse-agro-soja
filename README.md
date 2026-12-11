@@ -6,6 +6,24 @@ O Auto Loader recebe schemas explícitos por fonte para iniciar mesmo quando a l
 
 ---
 
+## Dashboard Executivo de Relatório (GitHub Pages)
+
+Os resultados da camada Gold têm um **dashboard executivo** em página estática no arquivo [`index.html`](index.html) do repositório, publicado via **GitHub Pages**:
+
+> **https://elisiara.github.io/lakehouse-agro-soja/**
+
+A página exibe os KPIs consolidados e os gráficos recalculados a partir das tabelas `agro-soja.gold` (imagens em [`images/`](images/)), com o resumo das respostas às três perguntas de negócio. Para publicá-la, no repositório GitHub abra **Settings → Pages** e selecione **Deploy from a branch → `main` → `/ (root)**; a página fica disponível em `https://<usuario>.github.io/lakehouse-agro-soja/`.
+
+### Resumo das conclusões sobre a venda da soja (safras 2016–2025)
+
+- **Retenção × juros (P1):** das **392 janelas** UF × safra × mês pós-pico avaliadas, apenas **172 (43,9%)** tiveram ganho cambial estimado (PTAX) superior ao custo acumulado de Selic e CDI simultaneamente. A retenção só foi amplamente favorável nos ciclos **2018–2020** (97%, 84% e 82% das janelas); em **2016** e **2025** nunca valeu a pena (3% e 0%). Melhor UF: AP (50%); piores: RJ (20%) e ES (25%).
+- **Sazonalidade macro regional (P2):** **março** foi o mês de menor score de favorabilidade em **todas as regiões** (câmbio abaixo da média anual e maior custo financeiro). **Abril** foi o melhor mês no Centro-Oeste e Sudeste e empatou com **junho** no Nordeste e no Sul; no **Norte**, **setembro** liderou (score 0,833).
+- **Janelas de comercialização CEPEA (P3):** o quadrante **P3 (nov–dez)** teve o maior preço médio (**R$ 126,35/saca**) e o maior payoff médio (**+2,95%** vs. a média da safra); **P2 (jul–out)** teve payoff positivo em **80% das safras**. **P1 (mar–jun)** e **P4 (jan–fev)** concentraram os meses mais baratos (payoffs médios **−2,92%** e **−0,36%**; fevereiro foi o mês mais barato em **40%** das safras). Os dados históricos indicam maior exposição a preços baixos no primeiro e no último quadrante da safra e resultados médios mais favoráveis no segundo semestre, sem garantir safras futuras.
+
+Esses indicadores são proxies macroeconômicas sobre dados históricos, não recomendação comercial; os detalhes metodológicos estão nas seções das perguntas abaixo.
+
+---
+
 ## Passo a Passo: Clonar e Executar do Zero
 
 Este guia prepara o ambiente local e o workspace Databricks para executar o pipeline completo, da ingestão até as tabelas Gold. Os comandos abaixo são executados no terminal local, exceto quando indicado.

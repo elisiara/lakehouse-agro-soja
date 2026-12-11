@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lakehouse Agro-Soja · Dashboard Executivo</title>
+<style>
+  :root {
+    --verde: #2e5b33; --verde-claro: #e8f5e9; --cinza-fundo: #f4f6f5;
+    --borda: #dde3de; --texto: #1f2937; --texto-suave: #5b6660;
+    --vermelho: #b03a2e; --azul: #1f4e79; --dourado: #b58900;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--cinza-fundo); color: var(--texto); line-height: 1.6;
+  }
+  .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  header.hero {
+    background: linear-gradient(135deg, #1e4620 0%, #2e5b33 60%, #3d6b42 100%);
+    color: #fff; padding: 44px 0 36px;
+  }
+  header.hero h1 { font-size: 1.9rem; font-weight: 700; letter-spacing: 0.2px; }
+  header.hero p.sub { margin-top: 8px; font-size: 1.02rem; opacity: 0.92; max-width: 860px; }
+  header.hero .meta { margin-top: 14px; font-size: 0.85rem; opacity: 0.8; }
+  header.hero .meta a { color: #d6f0d9; }
+  nav.menu { background: #14401c; position: sticky; top: 0; z-index: 5; }
+  nav.menu .container { display: flex; gap: 4px; flex-wrap: wrap; }
+  nav.menu a {
+    color: #e3efe6; text-decoration: none; font-size: 0.9rem;
+    padding: 10px 14px; display: inline-block; border-bottom: 3px solid transparent;
+  }
+  nav.menu a:hover { background: #1d5427; border-bottom-color: #8fd694; }
+  section { padding: 40px 0 8px; }
+  h2 {
+    font-size: 1.35rem; color: var(--verde); border-bottom: 3px solid var(--verde-claro);
+    padding-bottom: 8px; margin-bottom: 18px;
+  }
+  h2 .badge {
+    display: inline-block; background: var(--verde-claro); color: var(--verde);
+    border-radius: 6px; font-size: 0.72rem; padding: 2px 10px; vertical-align: middle;
+    margin-left: 10px; font-weight: 600; letter-spacing: 0.4px;
+  }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin: 6px 0 30px; }
+  .kpi {
+    background: #fff; border: 1px solid var(--borda); border-top: 4px solid var(--verde);
+    border-radius: 10px; padding: 16px 18px;
+  }
+  .kpi .valor { font-size: 1.75rem; font-weight: 700; color: var(--verde); }
+  .kpi .rotulo { font-size: 0.85rem; color: var(--texto-suave); margin-top: 2px; }
+  .card {
+    background: #fff; border: 1px solid var(--borda); border-radius: 10px;
+    padding: 22px 26px; margin-bottom: 22px;
+  }
+  .card.destaque { border-left: 5px solid var(--verde); }
+  .card h3 { font-size: 1.05rem; margin-bottom: 10px; color: var(--azul); }
+  .card p { margin-bottom: 10px; }
+  .card ul { margin: 6px 0 6px 20px; }
+  .card li { margin-bottom: 5px; }
+  .conclusao {
+    background: var(--verde-claro); border: 1px solid #bfe3c4; border-radius: 10px;
+    padding: 16px 20px; margin: 14px 0 18px; font-size: 0.97rem;
+  }
+  .conclusao strong { color: var(--verde); }
+  .figura { margin: 18px 0; }
+  .figura img {
+    width: 100%; height: auto; border: 1px solid var(--borda); border-radius: 8px;
+    background: #fff;
+  }
+  .figura figcaption { font-size: 0.82rem; color: var(--texto-suave); margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 6px; font-size: 0.92rem; }
+  th {
+    background: var(--verde); color: #fff; text-align: left; padding: 8px 12px;
+    font-weight: 600; font-size: 0.85rem;
+  }
+  td { padding: 8px 12px; border-bottom: 1px solid var(--borda); }
+  tr:nth-child(even) td { background: #f7faf7; }
+  .pos { color: var(--verde); font-weight: 700; }
+  .neg { color: var(--vermelho); font-weight: 700; }
+  footer {
+    margin-top: 44px; background: #eef2ee; border-top: 1px solid var(--borda);
+    padding: 26px 0; font-size: 0.84rem; color: var(--texto-suave);
+  }
+  footer p { margin-bottom: 6px; }
+  .aviso {
+    background: #fdf6e3; border: 1px solid #ead9a0; border-radius: 8px;
+    padding: 12px 16px; margin: 16px 0 0; font-size: 0.86rem;
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="container">
+    <h1>Lakehouse Agro-Soja · Dashboard Executivo</h1>
+    <p class="sub">Resultados consolidados das análises sobre a comercialização da soja brasileira (safras 2016–2025):
+    custo de oportunidade da retenção de venda (Selic/CDI e câmbio), sazonalidade macro regional por calendário de
+    colheita e janelas históricas de preço do indicador CEPEA/ESALQ Paranaguá.</p>
+    <div class="meta">
+      Pipeline Landing → Bronze → Silver → Gold no Databricks (DAB · Auto Loader · Delta Lake) ·
+      Gráficos recalculados a partir das tabelas <code>agro-soja.gold</code> em 11/12/2026 ·
+      <a href="https://github.com/elisiara/lakehouse-agro-soja">Repositório GitHub</a> ·
+      <a href="https://github.com/elisiara/lakehouse-agro-soja#readme">README técnico</a>
+    </div>
+  </div>
+</header>
+
+<nav class="menu">
+  <div class="container">
+    <a href="#panorama">Panorama</a>
+    <a href="#p1">P1 · Retenção × Juros</a>
+    <a href="#p2">P2 · Sazonalidade regional</a>
+    <a href="#p3">P3 · Janelas de venda</a>
+    <a href="#metodologia">Metodologia e fontes</a>
+  </div>
+</nav>
+
+<div class="container">
+
+<section id="panorama">
+  <h2>Panorama geral <span class="badge">SAFRAS 2016–2025</span></h2>
+  <div class="kpis">
+    <div class="kpi"><div class="valor">10</div><div class="rotulo">safras analisadas (2016–2025), cobertura de 120 meses</div></div>
+    <div class="kpi"><div class="valor">2.494</div><div class="rotulo">cotações diárias CEPEA/ESALQ Paranaguá (R$/saca 60 kg)</div></div>
+    <div class="kpi"><div class="valor">R$ 64–207</div><div class="rotulo">faixa histórica de preço diário por saca (R$ 64,25 a R$ 207,14)</div></div>
+    <div class="kpi"><div class="valor">43,9%</div><div class="rotulo">janelas UF×safra×mês em que reter a venda superou Selic e CDI (172 de 392)</div></div>
+    <div class="kpi"><div class="valor">+2,95%</div><div class="rotulo">payoff médio do melhor quadrante de venda (P3 · nov–dez)</div></div>
+  </div>
+
+  <div class="card destaque">
+    <h3>Conclusão executiva — venda da soja</h3>
+    <p><strong>1. Reter a venda raramente vence os juros.</strong> Em apenas 43,9% das 392 janelas avaliadas o ganho
+    cambial estimado (PTAX) superou simultaneamente o custo acumulado de Selic e CDI. A retenção foi amplamente
+    favorável apenas nos ciclos 2018–2020 (97%, 84% e 82% das janelas) e praticamente nunca em 2016 e 2025 (3% e 0%).</p>
+    <p><strong>2. Março é sistematicamente o pior mês macro; abril é o melhor.</strong> Em todas as regiões, março
+    apresentou o pior score de favorabilidade (câmbio abaixo da média anual e maior custo financeiro). Abril liderou no
+    Centro-Oeste e Sudeste e empatou com junho no Nordeste e no Sul; no Norte, setembro foi o melhor mês.</p>
+    <p><strong>3. O segundo semestre entrega os melhores preços.</strong> O quadrante P3 (nov–dez) teve o maior preço
+    médio (R$ 126,35/sc) e o maior payoff médio (+2,95% sobre a safra); P2 (jul–out) teve payoff positivo em 80% das
+    safras. P1 (mar–jun) e P4 (jan–fev) concentraram os meses mais baratos — fevereiro foi o mês mais barato em 40%
+    das safras — e apresentaram payoffs médios negativos (−2,92% e −0,36%).</p>
+    <p><em>Os indicadores são proxies macroeconômicas sobre dados históricos, não recomendação comercial nem garantia
+    de comportamento futuro. Fonte de preço: CEPEA/ESALQ, Indicador de Soja Paranaguá (ID 92), licença CC BY-NC 4.0.</em></p>
+  </div>
+</section>
+
+<section id="p1">
+  <h2>P1 · Retenção × custo de oportunidade (Selic/CDI) <span class="badge">392 JANELAS</span></h2>
+  <div class="card">
+    <h3>Pergunta respondida</h3>
+    <p>Em quais safras e UFs o ganho cambial estimado de postergar a venda supera o custo de oportunidade dos juros
+    (Selic/CDI), considerando o calendário regional de colheita?</p>
+    <div class="conclusao">
+      <strong>Resposta:</strong> das 392 janelas UF × safra × mês pós-pico avaliadas, <strong>172 (43,9%)</strong>
+      superaram simultaneamente Selic e CDI. A melhor UF foi AP (50% das janelas) e as piores foram RJ (20%) e ES (25%);
+      o grupo intermediário (MS, MT, PR, RS, SC, SP, GO, MG, BA, TO, PI, MA, PA, RO, RR, AC, DF) ficou em 45%.
+      A retenção só valeu a pena de forma consistente em 2018–2020; em 2025 nenhuma janela superou os juros.
+    </div>
+    <ul>
+      <li><strong>Janelas favoráveis por ciclo:</strong> 2016: 3% · 2017: 50% · 2018: 97% · 2019: 84% · 2020: 82% ·
+      2021: 25% · 2022: 31% · 2023: 7% · 2024: 69% · 2025: 0%</li>
+      <li>O indicador usa PTAX como proxy cambial com preço de referência constante; não inclui armazenagem, frete,
+      basis ou quebra.</li>
+    </ul>
+  </div>
+  <figure class="figura">
+    <img src="images/pergunta1-retencao-janelas-selic-cdi.png" alt="Painel da Pergunta 1: evolução por safra do ganho cambial médio e do maior custo acumulado entre Selic e CDI, frequência acumulada por UF e mapa de calor UF × safra">
+    <figcaption>P1 · Evolução dos retornos, custos e janelas favoráveis por safra; frequência acumulada por UF; mapa de calor UF × safra (cinza = sem janela comparável).</figcaption>
+  </figure>
+  <figure class="figura">
+    <img src="images/pergunta1-receita-bruta-hectare-uf-safra-2025.png" alt="Barras horizontais da receita bruta por hectare por UF na safra 2025">
+    <figcaption>P1 · Contexto produtivo: receita bruta por hectare por UF na safra 2025 — líderes RJ (R$ 8.653/ha), BA (R$ 7.930/ha) e SC (R$ 7.790/ha).</figcaption>
+  </figure>
+</section>
+
+<section id="p2">
+  <h2>P2 · Sazonalidade macro por região <span class="badge">5 REGIÕES</span></h2>
+  <div class="card">
+    <h3>Pergunta respondida</h3>
+    <p>Considerando o calendário de colheita de cada UF, quais meses têm historicamente as condições mais favoráveis
+    (câmbio mais alto e menor pressão de custo financeiro) para vender?</p>
+    <div class="conclusao">
+      <strong>Resposta:</strong> <strong>março</strong> foi o mês de menor score em todas as regiões que o incluem.
+      <strong>Abril</strong> liderou no Centro-Oeste e Sudeste e empatou com <strong>junho</strong> no Nordeste e no Sul;
+      no <strong>Norte</strong>, setembro foi o melhor mês (score 0,833), seguido de outubro. A classificação é relativa
+      aos meses cobertos pela janela de colheita da própria região.
+    </div>
+    <table>
+      <thead><tr><th>Região</th><th>Melhores meses (score)</th><th>Maior desvantagem</th></tr></thead>
+      <tbody>
+        <tr><td>Centro-Oeste</td><td>abril (0,750)</td><td>março (0,250)</td></tr>
+        <tr><td>Nordeste</td><td>abril e junho (empate; 0,625)</td><td>março (0,250)</td></tr>
+        <tr><td>Norte</td><td>setembro (0,833); out (0,778)</td><td>março (0,222)</td></tr>
+        <tr><td>Sudeste</td><td>abril (0,667)</td><td>março (0,333)</td></tr>
+        <tr><td>Sul</td><td>abril e junho (empate; 0,625)</td><td>março (0,250)</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <figure class="figura">
+    <img src="images/pergunta2-favorabilidade-mes-colheita.png" alt="Barras do score de favorabilidade por mês da janela de colheita em cada região">
+    <figcaption>P2 · Score de favorabilidade (0–1) por mês da janela de colheita em cada região — verde: melhor mês; vermelho: maior desvantagem; azul: intermediários.</figcaption>
+  </figure>
+  <figure class="figura">
+    <img src="images/pergunta2-componentes-sazonalidade-regiao.png" alt="Painéis por região com a variação média da PTAX contra a média anual e o maior custo efetivo mensal entre Selic e CDI">
+    <figcaption>P2 · Componentes históricos da sazonalidade: câmbio (PTAX vs. média anual) e pressão de custo financeiro (Selic/CDI) por região e mês.</figcaption>
+  </figure>
+  <figure class="figura">
+    <img src="images/pergunta2-perfil-macro-mensal-safra-2025.png" alt="Perfil macro mensal da safra 2025: PTAX relativa por mês e maior custo mensal entre Selic e CDI">
+    <figcaption>P2 · Perfil macro mensal da safra mais recente (2025) — referência pontual, não é o ranking histórico.</figcaption>
+  </figure>
+</section>
+
+<section id="p3">
+  <h2>P3 · Janelas de comercialização CEPEA <span class="badge">P1–P4</span></h2>
+  <div class="card">
+    <h3>Pergunta respondida</h3>
+    <p>Em quais meses e quadrantes da safra (março–fevereiro) o preço CEPEA da saca de 60 kg apareceu repetidamente
+    entre os mais altos ou mais baixos, e qual payoff médio foi observado nas safras 2016–2025?</p>
+    <div class="conclusao">
+      <strong>Resposta:</strong> <strong>P3 (nov–dez)</strong> teve o maior preço médio (R$ 126,35/sc) e o maior payoff
+      médio (<strong>+2,95%</strong>); <strong>P2 (jul–out)</strong> teve payoff positivo em <strong>80%</strong> das
+      safras. <strong>P1 e P4</strong> concentraram os meses mais baratos (cada um contém o mês mais barato em 50% das
+      safras; fevereiro foi o mais barato em 40%). Março, novembro e fevereiro foram os meses mais caros em 20% das
+      safras cada. P2 e P3 não contiveram o mês mais barato em nenhuma safra.
+    </div>
+    <table>
+      <thead><tr><th>Quadrante</th><th>Preço médio (R$/sc)</th><th>Payoff médio vs. safra</th><th>Safras com payoff positivo</th><th>Contém mês mais caro</th><th>Contém mês mais barato</th></tr></thead>
+      <tbody>
+        <tr><td>P1 (mar–jun)</td><td>119,48</td><td class="neg">−2,92%</td><td>30%</td><td>30%</td><td>50%</td></tr>
+        <tr><td>P2 (jul–out)</td><td>124,57</td><td class="pos">+1,63%</td><td>80%</td><td>10%</td><td>0%</td></tr>
+        <tr><td>P3 (nov–dez)</td><td>126,35</td><td class="pos">+2,95%</td><td>60%</td><td>30%</td><td>0%</td></tr>
+        <tr><td>P4 (jan–fev)</td><td>122,64</td><td class="neg">−0,36%</td><td>40%</td><td>30%</td><td>50%</td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:0.88rem;color:var(--texto-suave);">Payoff do quadrante = (preço médio do quadrante / preço
+    médio dos 12 meses da safra − 1) × 100. Menor preço médio mensal: R$ 65,82; maior: R$ 199,60. Empates entre meses
+    extremos são contados para cada mês empatado.</p>
+  </div>
+  <figure class="figura">
+    <img src="images/pergunta3-preco-mensal-cepea-min-max.png" alt="Matriz de preços médios mensais CEPEA por ano-safra com destaque de mínimos e máximos e resumo anual">
+    <figcaption>P3 · Preço médio mensal CEPEA (R$/saca 60 kg) por ano-safra, com destaque de mínimos (vermelho) e máximos (verde) mensais e resumo anual.</figcaption>
+  </figure>
+  <figure class="figura">
+    <img src="images/pergunta3-frequencia-mes-maior-menor-preco.png" alt="Barras da frequência histórica de cada mês figurar entre os maiores e menores preços da safra">
+    <figcaption>P3 · Frequência histórica (safras 2016–2025) de cada mês figurar entre os maiores e entre os menores preços da safra.</figcaption>
+  </figure>
+  <figure class="figura">
+    <img src="images/pergunta3-payoff-quadrantes.png" alt="Barras horizontais do payoff médio por quadrante com preço médio e frequência de acerto e erro">
+    <figcaption>P3 · Payoff histórico e frequência de acerto/erro por quadrante (P1–P4).</figcaption>
+  </figure>
+</section>
+
+<section id="metodologia">
+  <h2>Metodologia e fontes</h2>
+  <div class="card">
+    <h3>Arquitetura</h3>
+    <p>Pipeline Lakehouse no Databricks (Landing → Bronze → Silver → Gold) implementado com Databricks Asset Bundles,
+    Auto Loader e Delta Lake. Os KPIs deste dashboard vêm das tabelas <code>agro-soja.gold</code>:
+    <code>kpi_custo_oportunidade_retencao</code>, <code>kpi_receita_por_hectare_safra</code>,
+    <code>kpi_janela_colheita_uf_ano_mes</code>, <code>kpi_sazonalidade_regional</code>,
+    <code>kpi_comercializacao_soja_mensal</code>, <code>kpi_janela_comercializacao_soja</code> e
+    <code>kpi_payoff_comercializacao_quadrante</code>. O passo a passo completo está no
+    <a href="https://github.com/elisiara/lakehouse-agro-soja#readme">README do repositório</a>.</p>
+    <h3 style="margin-top:16px;">Fontes de dados (2016–2025)</h3>
+    <ul>
+      <li><strong>IBGE SIDRA / PAM</strong> — produção, área colhida, rendimento e valor da produção de soja por UF.</li>
+      <li><strong>Banco Central do Brasil / SGS</strong> — Selic (série 11), CDI (série 12) e PTAX venda (série 10813), observações diárias.</li>
+      <li><strong>CEPEA/ESALQ</strong> — Indicador de Soja Paranaguá (ID 92), 2.494 cotações diárias em R$/saca de 60 kg.</li>
+    </ul>
+    <div class="aviso">
+      <strong>Aviso e licença:</strong> os indicadores de retenção e sazonalidade são comparações macroeconômicas
+      (proxy cambial PTAX e juros compostos), não preços realizados da soja; não incluem armazenagem, seguro, frete,
+      quebra ou basis, e não constituem recomendação comercial. Frequências são contagens históricas, não
+      probabilidades futuras. Dados CEPEA/ESALQ sob licença
+      <a href="https://creativecommons.org/licenses/by-nc/4.0/deed.pt-br">CC BY-NC 4.0</a> —
+      <em>Fonte: CEPEA/ESALQ, Indicador de Soja Paranaguá (ID 92)</em>, tratados para médias mensais e safras 2016–2025.
+    </div>
+  </div>
+</section>
+
+</div>
+
+<footer>
+  <div class="container">
+    <p><strong>Lakehouse Agro-Soja</strong> — projeto de pós-graduação em engenharia de dados (Databricks · Unity Catalog).</p>
+    <p>Página estática publicada via GitHub Pages a partir da branch <code>main</code> (raiz do repositório). Última atualização dos gráficos: 11/12/2026.</p>
+  </div>
+</footer>
+
+</body>
+</html>
