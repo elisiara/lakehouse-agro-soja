@@ -87,8 +87,15 @@ dbutils.widgets.dropdown(
     ["sim", "nao"],
     "Reler Bronze completa (sim para reconstrução ou prova de idempotência)",
 )
+dbutils.widgets.dropdown(
+    "validar_gold",
+    "nao",
+    ["sim", "nao"],
+    "Conferir somas Gold/Silver depois de atualizar a Gold",
+)
 FONTE = dbutils.widgets.get("fonte")
 REBUILD_SILVER = dbutils.widgets.get("rebuild_silver") == "sim"
+VALIDAR_GOLD = dbutils.widgets.get("validar_gold") == "sim"
 
 # COMMAND ----------
 
@@ -683,3 +690,130 @@ elif FONTE == "bcb":
     silver_bcb()
 else:
     silver_cepea()
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Conferência das somas Gold contra Silver
+# MAGIC
+# MAGIC A Gold é uma etapa posterior à Silver no Job. Depois de o Job atualizar a Gold, execute novamente este notebook com `validar_gold=sim` para conferir as somas e as contagens no escopo de cada tabela. O padrão `nao` evita comparar a Silver atualizada com resultados Gold de uma execução anterior.
+
+# COMMAND ----------
+
+if VALIDAR_GOLD:
+    silver_ibge_total = spark.sql("""
+        SELECT
+          SUM(s.valor_producao_mil_reais * 1000) AS soma_valor_producao,
+          COUNT(*) AS linhas
+        FROM `agro-soja`.silver.ibge_pam_soja s
+        INNER JOIN `agro-soja`.gold.dim_calendario_colheita_soja d
+          ON d.uf = s.uf_sigla
+    """).first()
+    gold_ibge_total = spark.sql("""
+        SELECT
+          SUM(valor_producao_mil_reais * 1000) AS soma_valor_producao,
+          COUNT(*) AS linhas
+        FROM `agro-soja`.gold.kpi_receita_por_hectare_safra
+    """).first()
+
+    silver_ibge_values = (
+        silver_ibge_total.soma_valor_producao,
+        silver_ibge_total.linhas,
+    )
+    gold_ibge_values = (
+        gold_ibge_total.soma_valor_producao,
+        gold_ibge_total.linhas,
+    )
+    print("Conferência Gold/Silver IBGE (UFs mapeadas no calendário)")
+    print(
+        f"  Silver soma={silver_ibge_values[0]}, linhas={silver_ibge_values[1]}"
+    )
+    print(f"  Gold   soma={gold_ibge_values[0]}, linhas={gold_ibge_values[1]}")
+    if silver_ibge_values != gold_ibge_values:
+        raise ValueError(
+            "A conferência Gold/Silver IBGE falhou: soma do valor de produção "
+            "ou quantidade de linhas divergente."
+        )
+
+    silver_cepea_total = spark.sql("""
+        SELECT
+          SUM(valor_brl_saca60kg) AS soma_precos,
+          COUNT(*) AS cotacoes
+        FROM `agro-soja`.silver.cepea_soja_paranagua
+        WHERE indicador = 'CEPEA/ESALQ - PARANAGUÁ'
+          AND data_referencia >= DATE '2016-03-01'
+          AND data_referencia < DATE '2026-03-01'
+    """).first()
+    gold_cepea_total = spark.sql("""
+        SELECT
+          SUM(soma_precos_diarios_brl_saca60kg) AS soma_precos,
+          SUM(dias_com_cotacao) AS cotacoes
+        FROM `agro-soja`.gold.kpi_comercializacao_soja_mensal
+    """).first()
+
+    silver_cepea_values = (
+        silver_cepea_total.soma_precos,
+        silver_cepea_total.cotacoes,
+    )
+    gold_cepea_values = (
+        gold_cepea_total.soma_precos,
+        gold_cepea_total.cotacoes,
+    )
+    print("Conferência Gold/Silver CEPEA (safras 2016–2025)")
+    print(
+        f"  Silver soma={silver_cepea_values[0]}, "
+        f"cotações={silver_cepea_values[1]}"
+    )
+    print(
+        f"  Gold   soma={gold_cepea_values[0]}, "
+        f"cotações={gold_cepea_values[1]}"
+    )
+    if silver_cepea_values != gold_cepea_values:
+        raise ValueError(
+            "A conferência Gold/Silver CEPEA falhou: soma dos preços ou "
+            "quantidade de cotações divergente."
+        )
+
+    silver_bcb_totals = spark.sql("""
+        SELECT
+          series_id,
+          SUM(valor) AS soma_valores,
+          COUNT(*) AS observacoes
+        FROM `agro-soja`.silver.bcb_sgs
+        WHERE series_id IN ('11', '12', '10813')
+        GROUP BY series_id
+    """).collect()
+    gold_bcb_totals = spark.sql("""
+        SELECT
+          series_id,
+          SUM(soma_valores_diarios) AS soma_valores,
+          SUM(observacoes) AS observacoes
+        FROM `agro-soja`.gold.kpi_bcb_mensal
+        GROUP BY series_id
+    """).collect()
+    silver_bcb_by_series = {
+        row.series_id: (row.soma_valores, row.observacoes)
+        for row in silver_bcb_totals
+    }
+    gold_bcb_by_series = {
+        row.series_id: (row.soma_valores, row.observacoes)
+        for row in gold_bcb_totals
+    }
+
+    print("Conferência Gold/Silver BCB (séries 11/Selic, 12/CDI e 10813/PTAX)")
+    bcb_divergencias = []
+    for series_id in sorted(set(silver_bcb_by_series) | set(gold_bcb_by_series)):
+        silver_values = silver_bcb_by_series.get(series_id)
+        gold_values = gold_bcb_by_series.get(series_id)
+        print(
+            f"  série={series_id}: "
+            f"Silver soma/observações={silver_values}, "
+            f"Gold soma/observações={gold_values}"
+        )
+        if silver_values != gold_values:
+            bcb_divergencias.append(series_id)
+    if bcb_divergencias:
+        raise ValueError(
+            "A conferência Gold/Silver BCB falhou nas séries: "
+            + ", ".join(bcb_divergencias)
+        )

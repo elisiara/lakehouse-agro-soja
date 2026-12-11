@@ -5,6 +5,19 @@
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Perguntas respondidas pela Gold
+# MAGIC
+# MAGIC As três perguntas principais do projeto e as tabelas Gold que as respondem:
+# MAGIC
+# MAGIC - **P1 — Retenção:** Em quais safras e estados brasileiros o ganho financeiro ou cambial de postergar a venda supera o custo de oportunidade da Selic/CDI, considerando o calendário regional de colheita? Gold: `kpi_custo_oportunidade_retencao` calcula as janelas pós-pico e `kpi_receita_por_hectare_safra` fornece o contexto de produção e câmbio.
+# MAGIC - **P2 — Sazonalidade macro regional:** Considerando o calendário de colheita de cada UF, quais meses apresentam condições historicamente mais favoráveis de câmbio e custo financeiro? Gold: `kpi_bcb_mensal` resume as séries do BCB; `kpi_janela_colheita_uf_ano_mes` calcula os indicadores por UF/safra/mês; `kpi_sazonalidade_regional` compara os meses por região.
+# MAGIC - **P3 — Comercialização CEPEA:** Em quais meses e quadrantes da safra os preços apareceram repetidamente entre os mais altos ou mais baixos, e qual payoff médio foi observado? Gold: `kpi_comercializacao_soja_mensal`, `kpi_janela_comercializacao_soja`, `kpi_payoff_comercializacao_por_safra` e `kpi_payoff_comercializacao_quadrante` respondem por mês, safra e quadrante.
+# MAGIC
+# MAGIC Todas as tabelas Gold analíticas são materializadas com `CREATE OR REPLACE TABLE` e documentadas com `COMMENT`. As conferências das somas Gold contra Silver estão no notebook `02_silver.py`; depois de atualizar a Gold, execute nele `validar_gold=sim`.
+
+# COMMAND ----------
+
 # MAGIC %sql
 # MAGIC CREATE CATALOG IF NOT EXISTS `agro-soja`;
 # MAGIC CREATE SCHEMA IF NOT EXISTS `agro-soja`.gold;
@@ -79,10 +92,14 @@ previous_gold = (
     )
     .first()
 )
+bcb_gold_exists = spark.catalog.tableExists(
+    "`agro-soja`.gold.kpi_bcb_mensal"
+)
 if (
     previous_gold
     and previous_gold.status == "success"
     and previous_gold.file_hash == version_signature
+    and bcb_gold_exists
     and not REBUILD_GOLD
 ):
     print(
@@ -92,6 +109,27 @@ if (
     dbutils.notebook.exit("Gold atualizado; nenhuma mudança Silver.")
 
 print(f"Gold será recalculada para versões Silver: {silver_versions}")
+
+# COMMAND ----------
+
+spark.sql("""
+CREATE OR REPLACE TABLE `agro-soja`.gold.kpi_bcb_mensal
+COMMENT 'Somas, contagens e estatísticas mensais das séries diárias Selic, CDI e PTAX do BCB'
+AS
+SELECT
+  series_id,
+  serie_nome,
+  YEAR(data_referencia) AS ano,
+  MONTH(data_referencia) AS mes,
+  SUM(valor) AS soma_valores_diarios,
+  COUNT(valor) AS observacoes,
+  AVG(valor) AS valor_medio,
+  MIN(valor) AS valor_minimo,
+  MAX(valor) AS valor_maximo
+FROM `agro-soja`.silver.bcb_sgs
+WHERE series_id IN ('11', '12', '10813')
+GROUP BY series_id, serie_nome, YEAR(data_referencia), MONTH(data_referencia)
+""")
 
 # COMMAND ----------
 
@@ -792,65 +830,6 @@ SELECT
 FROM `agro-soja`.gold.kpi_payoff_comercializacao_por_safra
 GROUP BY quadrante, janela_comercializacao
 """)
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Conferência Gold contra Silver
-
-# COMMAND ----------
-
-silver_ibge = spark.table("`agro-soja`.silver.ibge_pam_soja")
-gold_receita = spark.table("`agro-soja`.gold.kpi_receita_por_hectare_safra")
-
-silver_valor = silver_ibge.selectExpr(
-    "sum(valor_producao_mil_reais * 1000) AS total_mil_reais",
-    "count(*) AS linhas"
-).first()
-gold_valor = gold_receita.selectExpr(
-    "sum(receita_bruta_r_hA * area_colhida_ha) AS total_mil_reais",
-    "count(*) AS linhas"
-).first()
-
-print("conferência Gold/Silver")
-print(f"  Silver valor: {silver_valor.total_mil_reais}, linhas={silver_valor.linhas}")
-print(f"  Gold valor:   {gold_valor.total_mil_reais}, linhas={gold_valor.linhas}")
-
-# COMMAND ----------
-
-silver_cepea_total = spark.sql("""
-    SELECT
-      SUM(valor_brl_saca60kg) AS soma_precos,
-      COUNT(*) AS cotacoes
-    FROM `agro-soja`.silver.cepea_soja_paranagua
-    WHERE indicador = 'CEPEA/ESALQ - PARANAGUÁ'
-      AND data_referencia >= DATE '2016-03-01'
-      AND data_referencia < DATE '2026-03-01'
-""").first()
-gold_cepea_total = spark.table(
-    "`agro-soja`.gold.kpi_comercializacao_soja_mensal"
-).selectExpr(
-    "SUM(soma_precos_diarios_brl_saca60kg) AS soma_precos",
-    "SUM(dias_com_cotacao) AS cotacoes",
-).first()
-
-print("conferência Gold/Silver CEPEA (safras 2016–2025)")
-print(
-    f"  Silver soma={silver_cepea_total.soma_precos}, "
-    f"cotações={silver_cepea_total.cotacoes}"
-)
-print(
-    f"  Gold soma={gold_cepea_total.soma_precos}, "
-    f"cotações={gold_cepea_total.cotacoes}"
-)
-if (
-    silver_cepea_total.soma_precos != gold_cepea_total.soma_precos
-    or silver_cepea_total.cotacoes != gold_cepea_total.cotacoes
-):
-    raise ValueError(
-        "A conferência Gold/Silver CEPEA falhou: soma dos preços ou "
-        "quantidade de cotações divergente."
-    )
 
 # COMMAND ----------
 
