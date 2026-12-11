@@ -120,6 +120,7 @@ FONTES = {
 }
 
 ARQUIVOS_EXTRAIDOS = []
+CONTAGENS_FONTE = {}
 TOTAL_FONTE = None
 CEPEA_RUN_CONTEXT = {}
 API_REQUESTS = 0
@@ -396,6 +397,7 @@ def extrair_ibge():
     total = 0
     requests_start = API_REQUESTS
     ARQUIVOS_EXTRAIDOS.clear()
+    CONTAGENS_FONTE.clear()
     estados = load_checkpoints(FONTE)
     anos = ibge_years_to_process(
         ANO_INICIO,
@@ -444,6 +446,7 @@ def extrair_ibge():
             )
             write_json_snapshot(destino, payload)
             ARQUIVOS_EXTRAIDOS.append(destino)
+            CONTAGENS_FONTE[destino] = recebidos
             total += recebidos
             update_checkpoint(
                 periodo, estrategia, "success", reconciled=True,
@@ -493,6 +496,7 @@ def extrair_bcb():
     total = 0
     requests_start = API_REQUESTS
     ARQUIVOS_EXTRAIDOS.clear()
+    CONTAGENS_FONTE.clear()
     estados = load_checkpoints(FONTE)
     inicio = time.monotonic()
     for series_id, nome in series.items():
@@ -556,6 +560,7 @@ def extrair_bcb():
                 )
                 write_json_snapshot(destino, payload)
                 ARQUIVOS_EXTRAIDOS.append(destino)
+                CONTAGENS_FONTE[destino] = recebidos
                 total += recebidos
                 record_run(
                     run_id, period_key, strategy, "success", started_at,
@@ -601,6 +606,7 @@ def extrair_cepea():
     import xlrd
 
     ARQUIVOS_EXTRAIDOS.clear()
+    CONTAGENS_FONTE.clear()
     run_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc)
     period_key = "active_xls"
@@ -778,6 +784,7 @@ def extrair_cepea():
             f"cepea_soja_{hash_mes}.json"
         )
         ARQUIVOS_EXTRAIDOS.append(destino)
+        CONTAGENS_FONTE[destino] = len(registros)
         if os.path.exists(destino):
             continue
         payload = [
@@ -911,13 +918,14 @@ def carregar_bronze():
     return linhas_novas
 
 
-linhas_novas = carregar_bronze()
-print(f"idempotencia: linhas_novas={linhas_novas}")
-
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Conferência da landing contra a fonte
+# MAGIC A tabela abaixo compara, arquivo a arquivo, a contagem retornada pela API (ou lida da origem)
+# MAGIC com a contagem relida do arquivo na landing. IBGE e BCB não fornecem um total separado
+# MAGIC para estas consultas; nesses casos, a contagem da fonte é a quantidade de registros recebidos.
+# MAGIC Esta conferência ocorre antes da carga para Bronze.
 
 # COMMAND ----------
 
@@ -934,13 +942,51 @@ def conferir_landing():
             if nome.endswith(".json")
         ]
     linhas = 0
+    registros_fonte = 0
+    linhas_relatorio = []
+    divergencias = []
     for caminho in caminhos:
         with open(caminho, "r", encoding="utf-8") as arquivo:
             payload = json.load(arquivo)
         contagem = max(len(payload) - 1, 0) if FONTE == "ibge" else len(payload)
         linhas += contagem
-        print(f"✓ {caminho}: {contagem} registros")
-    print(f"landing {FONTE}: {linhas} registros")
+        contagem_fonte = CONTAGENS_FONTE.get(caminho)
+        if contagem_fonte is not None:
+            registros_fonte += contagem_fonte
+            if contagem_fonte != contagem:
+                divergencias.append(
+                    (caminho, contagem_fonte, contagem)
+                )
+        linhas_relatorio.append((
+            caminho,
+            os.path.getsize(caminho),
+            contagem_fonte,
+            contagem,
+            contagem_fonte is None or contagem_fonte == contagem,
+        ))
+    esquema_relatorio = T.StructType([
+        T.StructField("arquivo", T.StringType(), False),
+        T.StructField("bytes", T.LongType(), False),
+        T.StructField("registros_fonte", T.LongType(), True),
+        T.StructField("registros_landing", T.LongType(), False),
+        T.StructField("conferido", T.BooleanType(), False),
+    ])
+    display(spark.createDataFrame(linhas_relatorio, esquema_relatorio))
+    print(
+        f"landing {FONTE}: arquivos={len(linhas_relatorio)}, "
+        f"bytes={sum(linha[1] for linha in linhas_relatorio)}, "
+        f"registros_landing={linhas}"
+    )
+    if CONTAGENS_FONTE:
+        print(
+            f"total da fonte={registros_fonte}, "
+            f"total na landing={linhas}"
+        )
+    if divergencias:
+        raise ValueError(
+            f"Conferência por arquivo {FONTE} falhou "
+            f"(arquivo, fonte, landing): {divergencias}"
+        )
     if TOTAL_FONTE is not None and linhas != TOTAL_FONTE:
         raise ValueError(
             f"Conferência {FONTE} falhou: fonte={TOTAL_FONTE}, landing={linhas}"
@@ -950,6 +996,11 @@ def conferir_landing():
 
 
 conferir_landing()
+
+# COMMAND ----------
+
+linhas_novas = carregar_bronze()
+print(f"idempotencia: linhas_novas={linhas_novas}")
 
 # COMMAND ----------
 

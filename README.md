@@ -123,6 +123,11 @@ são confirmados depois de gravar e validar a landing. A execução normal não
 significa imutabilidade: as fontes têm reconciliações próprias e podem ser
 forçadas pelo parâmetro
 `reconciliar_historico=sim`.
+O notebook `01_bronze_ingestao` exibe, por arquivo, o tamanho em bytes e a
+contagem de registros na origem e na landing; divergências interrompem a
+execução. Quando a API não informa um total separado, a contagem da origem é
+feita sobre os registros recebidos. Com `extrair=nao`, o relatório mostra os
+arquivos existentes e suas contagens, sem alegar uma conferência com a API.
 
 - **IBGE SIDRA/PAM:** consulta somente anos ainda sem sucesso ou cuja
   reconciliação venceu (365 dias no Job). O parâmetro

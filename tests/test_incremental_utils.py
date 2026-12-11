@@ -126,6 +126,29 @@ class IncrementalPlanningTests(unittest.TestCase):
             if python_source.strip():
                 compile(python_source, f"03_gold.py cell {index}", "exec")
 
+    def test_ingestion_markdown_cells_keep_magic_prefixes(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        source = (
+            repository_root / "notebooks/01_bronze_ingestao.py"
+        ).read_text(encoding="utf-8")
+        for index, cell in enumerate(source.split("# COMMAND ----------")):
+            lines = cell.splitlines()
+            markdown_start = next(
+                (
+                    line_index
+                    for line_index, line in enumerate(lines)
+                    if line.startswith("# MAGIC %md")
+                ),
+                None,
+            )
+            if markdown_start is not None:
+                markdown_lines = lines[markdown_start:]
+                self.assertTrue(
+                    all(not line.strip() or line.startswith("# MAGIC")
+                        for line in markdown_lines),
+                    f"Markdown cell {index} contains non-magic content",
+                )
+
     def test_notebooks_use_single_landing_volume_structure(self):
         repository_root = Path(__file__).resolve().parents[1]
         setup_source = (
