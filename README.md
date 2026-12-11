@@ -203,6 +203,14 @@ O indicador de retenção usa a PTAX como **proxy cambial**, mantendo constante 
 | Menor proporção | ES | 2 / 8 | 25,0% |
 | Menor proporção | RJ | 2 / 10 | 20,0% |
 
+![Receita bruta por hectare por UF na safra 2025](images/pergunta1-receita-bruta-hectare-uf-safra-2025.png)
+
+*Figura — P1: receita bruta por hectare por UF na safra 2025 (tabela `gold.kpi_receita_por_hectare_safra`), contexto de produção para a análise de retenção.*
+
+![Retenção da soja: evolução dos retornos, custos e janelas favoráveis](images/pergunta1-retencao-janelas-selic-cdi.png)
+
+*Figura — P1: evolução anual do ganho cambial médio (PTAX), do maior custo acumulado entre Selic e CDI e da proporção de janelas favoráveis; frequência acumulada por UF e mapa de calor UF × safra (`gold.kpi_custo_oportunidade_retencao` e `gold.kpi_janela_colheita_uf_ano_mes`). Cinza no mapa indica ausência de janelas comparáveis.*
+
 `kpi_janela_colheita_uf_ano_mes` compara a PTAX média mensal com a média anual do mesmo ano-safra, reduzindo o viés da tendência nominal do câmbio. As séries SGS 11 (Selic) e 12 (CDI) já são observações diárias expressas em porcentagem; seus fatores mensais são compostos diretamente como `EXP(SUM(LN(1 + taxa/100))) - 1`. `kpi_sazonalidade_regional` resume essas observações por região e mês, considerando somente meses abrangidos pelos calendários das UFs. O score combina igualmente o percentil histórico de câmbio (maior é melhor) e a média dos percentis inversos de Selic/CDI (menores custos são melhores). É uma comparação macroeconômica, não um preço realizado da soja, e não distribui a produção anual da PAM entre meses.
 
 ### Pergunta de negócio 2 — sazonalidade macro e janelas por região
@@ -223,6 +231,18 @@ O score varia de 0 a 1 e combina igualmente o percentil da PTAX relativa (maior 
 O notebook `03_gold.py` também gera gráficos Matplotlib do calendário de colheita, receita por hectare na safra mais recente, score sazonal por região e indicadores macro mensais da safra mais recente. Para retenção, um painel combina: (1) a evolução anual do ganho cambial médio, a média do maior custo acumulado entre Selic e CDI em cada janela e a porcentagem de janelas que superaram ambas; (2) a frequência acumulada por UF, com percentual e contagem positiva/avaliada; e (3) um mapa de calor UF × safra, com os percentuais escritos nas células. No mapa, cinza significa que não há janela comparável.
 
 No score sazonal, verde destaca o mês de maior score da região, vermelho o menor e azul os meses intermediários. O score (0–1) é um ranking relativo entre os meses abrangidos pelo calendário de colheita da região — não é percentual, probabilidade ou retorno garantido. O gráfico macro mensal apresenta apenas a safra mais recente: barras verdes representam PTAX acima da média anual e vermelhas abaixo; a linha representa o maior custo mensal entre Selic e CDI. Os valores aparecem nos gráficos para facilitar a leitura, e as taxas Selic/CDI individuais continuam disponíveis nas tabelas Gold. Esses gráficos são indicadores macroeconômicos/proxies, não medidas de lucro real. Cada gráfico coleta no driver somente resultados pequenos já agregados na Gold.
+
+![Favorabilidade histórica por mês da janela de colheita](images/pergunta2-favorabilidade-mes-colheita.png)
+
+*Figura — P2: score de favorabilidade (0–1) por mês da janela de colheita em cada região (`gold.kpi_sazonalidade_regional`). Verde destaca o mês de maior score, vermelho o de menor e azul os intermediários.*
+
+![Componentes históricos da sazonalidade por região: câmbio vs. custo financeiro](images/pergunta2-componentes-sazonalidade-regiao.png)
+
+*Figura — P2: decomposição do score por região — PTAX média mensal versus média anual e maior custo efetivo mensal entre Selic e CDI (`gold.kpi_janela_colheita_uf_ano_mes`).*
+
+![Perfil macro mensal da safra mais recente](images/pergunta2-perfil-macro-mensal-safra-2025.png)
+
+*Figura — P2: perfil macro da safra mais recente (2025) — PTAX versus média anual por mês e limite mensal do maior custo entre Selic e CDI. Não representa o ranking histórico.*
 
 ### Pergunta de negócio 3 — janelas de comercialização da soja
 > **Em quais meses e quadrantes da safra (março–fevereiro) o preço CEPEA da saca de 60 kg apareceu repetidamente entre os mais altos ou mais baixos, e qual payoff médio foi observado em cada janela nas safras 2016–2025?**
@@ -264,6 +284,18 @@ O preço médio mensal mais alto ocorreu em março, novembro e fevereiro em **2 
 | P4 (jan–fev) | 122,64 | −0,36% | 40% | 30% | 50% |
 
 **Leitura do resultado:** P3 teve o maior preço médio e o maior payoff médio (+2,95%). P2 teve a maior frequência de payoff positivo (8 em 10 safras). P1 e P4 concentraram os meses mais baratos (5 em 10 safras cada); P2 e P3 não contiveram o mês mais barato em nenhuma das safras avaliadas. Assim, os dados históricos indicam maior exposição a preços baixos em P1/P4 e resultados médios mais favoráveis em P2/P3, sem garantir o comportamento de safras futuras.
+
+![Payoff histórico e frequência de acerto/erro por quadrante](images/pergunta3-payoff-quadrantes.png)
+
+*Figura — P3: payoff médio versus preço médio da safra por quadrante (P1–P4), com preço médio, percentual de acerto e de erro por quadrante (`gold.kpi_payoff_comercializacao_quadrante`).*
+
+![Frequência histórica de cada mês entre os maiores e menores preços da safra](images/pergunta3-frequencia-mes-maior-menor-preco.png)
+
+*Figura — P3: frequência histórica (safras 2016–2025) de cada mês figurar entre os maiores e entre os menores preços da safra (`gold.kpi_janela_comercializacao_soja`).*
+
+![Preço médio mensal CEPEA por ano-safra com destaque de mínimos e máximos](images/pergunta3-preco-mensal-cepea-min-max.png)
+
+*Figura — P3: preço médio mensal CEPEA (R$/saca de 60 kg) por ano-safra, com destaque dos mínimos e máximos mensais e o resumo anual por safra (`gold.kpi_comercializacao_soja_mensal`).*
 
 As frequências são contagens históricas das dez safras, não probabilidades futuras nem recomendação de venda. Se houver empate entre meses extremos, cada mês empatado é contado, portanto as frequências mensais podem somar mais de 100%. Os valores acima foram calculados localmente a partir do XLS fornecido; a conclusão das tasks no workspace não confirma individualmente a presença e a reconciliação de cada tabela Gold no catálogo (ver seções 6 e 7).
 
@@ -495,7 +527,11 @@ As conferências Landing/fonte e Silver/Bronze fazem parte do processamento das 
 
 ## 7. Execução do Job (Todas as Tasks Verdes)
 
-O run Databricks compartilhado **`883848556585138`** concluiu com sucesso as sete tasks do Job `lakehouse-agro-soja-pipeline` em Serverless: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea` e `gold`. O run confirma o status das tasks, mas não é uma consulta de auditoria da presença, conteúdo ou reconciliação de cada tabela no Unity Catalog. A tabela `gold.kpi_bcb_mensal`, adicionada ao código atual, não foi confirmada nesse run.
+Segue imagen do run do Job no Databricks com todas as sete tasks concluidas com sucesso(verdes) : `lakehouse-agro-soja-pipeline` em Serverless: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea` e `gold`.
+
+![Run do Job lakehouse-agro-soja-pipeline com todas as tasks verdes](images/lakehouse-agro-soja-pipeline-run-all-jobs-verde.png)
+
+*Figura — Visão do DAG no run concluído: `bronze_ibge`, `bronze_bcb`, `bronze_cepea`, `silver_ibge`, `silver_bcb`, `silver_cepea` e `gold` com status de sucesso em Serverless.*
 
 ---
 
@@ -527,8 +563,3 @@ Durante a construção e validação do pipeline no Databricks, seis problemas r
    - **Onde travou**: extração e validação `bronze_ibge` / `silver_ibge`.
    - **Causa**: a API SIDRA espera parâmetros de período e produto na **estrutura do caminho da URL** (`/p/{ano}/c81/2713`), e não como *query params* (`?p=...&c81=...`). Com isso, o servidor ignorava o filtro de ano.
    - **Solução**: parâmetros movidos para o path da URL, adicionada asserção `anos_retornados != {str(ano)}` na extração, filtro `D3C == ano` na Silver e criação de novo checkpoint (`ibge_pam_sidra_pathfix`) para reprocessar os arquivos corrigidos sem apagar a Bronze anterior.
-
-6. **Consulta automatizada ao CEPEA não permitida no workspace Databricks**
-   - **Onde travou**: tentativa de obter as cotações do CEPEA diretamente pelo ambiente Databricks, antes da ingestão na Bronze.
-   - **Causa**: a consulta via API não pôde ser autorizada/executada a partir do workspace Databricks; por isso, o Job não poderia depender de acesso direto ao serviço.
-   - **Solução**: a planilha Excel oficial `.xls` do indicador Paranaguá (ID 92) foi baixada da página histórica do CEPEA/ESALQ e enviada ao volume único de landing (`/Volumes/agro-soja/bronze/landing/cepea/entrada/`). O notebook Bronze lê o arquivo enviado, preserva o original, converte as cotações para JSON e confere a contagem de registros. Assim, a execução do Job não precisa chamar a API do CEPEA. As instruções de download e envio estão no [passo a passo para clonar e executar](#passo-a-passo-clonar-e-executar-do-zero).
