@@ -2,6 +2,8 @@
 
 Pipeline Lakehouse no Databricks (**Landing → Bronze → Silver → Gold**) implementado com **Databricks Asset Bundles (DAB)**, **Auto Loader** e **Delta Lake** para cruzar produção de soja (**IBGE SIDRA / PAM**), séries macroeconômicas (**Banco Central do Brasil / SGS**) e preços diários de comercialização (**CEPEA/ESALQ**).
 
+O Auto Loader recebe schemas explícitos por fonte para iniciar mesmo quando a landing está vazia. Como essa configuração usa `cloudFiles.schemaEvolutionMode=none`, novas colunas da origem são ignoradas até que o schema no notebook Bronze seja atualizado e o Bundle implantado novamente.
+
 ---
 
 ## Passo a Passo: Clonar e Executar do Zero
@@ -71,30 +73,31 @@ databricks bundle deploy -t dev -p agro-soja
 ```
 
 O target `dev` está configurado em `databricks.yml`. A implantação cria/atualiza os Jobs, mas não os executa.
+Sempre que alterar um notebook ou a configuração do Bundle, execute novamente `databricks bundle deploy` antes de `databricks bundle run`: `run` executa a versão já implantada no workspace e não publica as alterações locais.
 
 ### 5. Arquivo CEPEA, setup inicial e carga do arquivo
 
 Baixe a planilha XLS oficial do [Indicador de Soja CEPEA/ESALQ — Paranaguá (ID 92)](https://www.cepea.org.br/br/indicador/series/soja.aspx?id=92) para sua máquina. Salve-a com `CEPEA` no nome, por exemplo `CEPEA_soja_paranagua.xls`. A planilha não é versionada neste repositório; cada pessoa deve baixá-la diretamente da fonte e carregá-la no próprio workspace.
 
-Após implantar o Bundle na etapa anterior, execute o Job de setup inicial. Ele roda `00_setup.py` para criar o catálogo `agro-soja`, o schema `bronze` e o volume `landing_cepea` no Unity Catalog:
+Após implantar o Bundle na etapa anterior, execute o Job de setup inicial. Ele roda `00_setup.py` para criar o catálogo `agro-soja`, o schema `bronze` e o volume único `landing` no Unity Catalog:
 
 ```bash
 databricks bundle run setup_cepea -t dev -p agro-soja
 ```
 
-O Job também cria a pasta `entrada` dentro do volume e pode ser repetido com segurança. Envie a planilha para `/Volumes/agro-soja/bronze/landing_cepea/entrada/` por uma das opções abaixo.
+O Job também cria as pastas `bcb`, `cepea` (`entrada`, `paranagua/xls` e `paranagua/json`) e `ibge` dentro do volume `landing` e pode ser repetido com segurança. Envie a planilha para `/Volumes/agro-soja/bronze/landing/cepea/entrada/` por uma das opções abaixo.
 
 **Pelo terminal com Databricks CLI:**
 
 ```bash
-databricks fs cp "/caminho/local/CEPEA_soja_paranagua.xls" dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada/CEPEA_soja_paranagua.xls --overwrite -p agro-soja
-databricks fs ls dbfs:/Volumes/agro-soja/bronze/landing_cepea/entrada -p agro-soja
+databricks fs cp "/caminho/local/CEPEA_soja_paranagua.xls" dbfs:/Volumes/agro-soja/bronze/landing/cepea/entrada/CEPEA_soja_paranagua.xls --overwrite -p agro-soja
+databricks fs ls dbfs:/Volumes/agro-soja/bronze/landing/cepea/entrada -p agro-soja
 ```
 
 **Pelo Catalog Explorer no Databricks:**
 
 1. Abra o **Catalog Explorer**.
-2. Acesse `agro-soja` → `bronze` → `landing_cepea` → `entrada`.
+2. Acesse `agro-soja` → `bronze` → `landing` → `cepea` → `entrada`.
 3. Clique em **Upload files**.
 4. Selecione a planilha baixada do CEPEA.
 5. Confirme o upload.
@@ -279,18 +282,18 @@ Um repositório GitHub público **não é automaticamente um uso comercial**, ma
 
 - **Catálogo**: `` `agro-soja` ``
 - **Schemas**: `bronze`, `silver`, `gold`
-- **Volumes (Bronze)**: `landing_ibge`, `landing_bcb`, `landing_cepea`, `checkpoints`
+- **Volumes (Bronze)**: `landing` (pastas `ibge/`, `bcb/` e `cepea/`), `checkpoints`
 
 ```text
 Fontes públicas (IBGE SIDRA, BCB SGS & CEPEA/ESALQ)
   │
   ▼  [01_bronze_ingestao.py] Extração HTTP com retry/backoff + caminho determinístico
-Volumes Landing (XLS fornecido + JSON bruto)
-  ├── /Volumes/agro-soja/bronze/landing_ibge/ibge_pam/ano={ano}/mes=01.json
-  ├── /Volumes/agro-soja/bronze/landing_bcb/bcb_sgs/series_id={id}/ano={ano}/mes={mm}.json
-  ├── /Volumes/agro-soja/bronze/landing_cepea/entrada/{arquivo}.xls
-  ├── /Volumes/agro-soja/bronze/landing_cepea/paranagua/xls/cepea_soja_paranagua_{sha256}.xls
-  └── /Volumes/agro-soja/bronze/landing_cepea/paranagua/json/ano={ano}/mes={mm}/cepea_soja_{sha256}.json
+Volume Landing (XLS fornecido + JSON bruto)
+  ├── /Volumes/agro-soja/bronze/landing/ibge/ano={ano}/mes=01.json
+  ├── /Volumes/agro-soja/bronze/landing/bcb/series_id={id}/ano={ano}/mes={mm}.json
+  ├── /Volumes/agro-soja/bronze/landing/cepea/entrada/{arquivo}.xls
+  ├── /Volumes/agro-soja/bronze/landing/cepea/paranagua/xls/cepea_soja_paranagua_{sha256}.xls
+  └── /Volumes/agro-soja/bronze/landing/cepea/paranagua/json/ano={ano}/mes={mm}/cepea_soja_{sha256}.json
   │
   ▼  Auto Loader (cloudFiles, availableNow=True, checkpoint separado por fonte)
 Camada Bronze (Delta, append-only com metadados de rastreabilidade)
@@ -347,7 +350,7 @@ O Job separado **`lakehouse-agro-soja-setup-cepea`** executa `notebooks/00_setup
 | :--- | :--- | :--- | :--- | :--- |
 | **Bronze IBGE**<br>`ibge_pam_soja_raw` | 1 linha por item do array JSON da API SIDRA | N/A (append bruto) | `_ingested_at`, `_source_file` (`_metadata.file_path`) | Preserva fielmente a resposta da API, **incluindo** a linha inicial de rótulos de colunas enviada pelo SIDRA. |
 | **Bronze BCB**<br>`bcb_sgs_raw` | 1 linha por registro diário JSON do SGS | N/A (append bruto) | `_ingested_at`, `_source_file` (`_metadata.file_path`) | Preserva todos os campos brutos particionados por `series_id,ano,mes`. |
-| **Bronze CEPEA**<br>`cepea_soja_paranagua_raw` | 1 linha por cotação diária convertida do XLS histórico | N/A (append bruto) | `_ingested_at`, `_source_file`; arquivos versionados por hash do conteúdo | Lê um único XLS enviado a `landing_cepea/entrada`, preserva o original em `paranagua/xls` e registra JSONs de cotações em BRL/USD particionados por ano/mês. Confere a contagem da planilha contra a landing e permite reprocessar revisões. |
+| **Bronze CEPEA**<br>`cepea_soja_paranagua_raw` | 1 linha por cotação diária convertida do XLS histórico | N/A (append bruto) | `_ingested_at`, `_source_file`; arquivos versionados por hash do conteúdo | Lê um único XLS enviado a `landing/cepea/entrada`, preserva o original em `landing/cepea/paranagua/xls` e registra JSONs de cotações em BRL/USD particionados por ano/mês. Confere a contagem da planilha contra a landing e permite reprocessar revisões. |
 | **Silver IBGE**<br>`ibge_pam_soja` | **1 linha por UF e ano-safra** (métricas pivotadas em colunas) | `(codigo_uf, ano_safra)` | `_source_version`: `SHA-256` de `codigo_uf \| ano_safra \| quantidade_ton \| valor_producao_mil_reais \| area_colhida_ha \| rendimento_kg_ha` | • **Filtro de escopo**: exige `D1C` (`^\d+$`), `D2C` (`^\d+$`), `D3C` (`^\d{4}$`) e `D3C == ano` da partição, descartando o cabeçalho do SIDRA e anos divergentes.<br>• **Marcadores da PAM**: `-` e `--` viram `0`; demais strings passam por `try_cast` com vírgula substituída por ponto (marcadores como `..` viram `NULL`, são contabilizados e removidos se afetarem métricas obrigatórias).<br>• **Enriquecimento**: mapeia `codigo_uf` → `uf_sigla` (27 UFs). |
 | **Silver BCB**<br>`bcb_sgs` | **1 linha por série SGS e data** | `(series_id, data_referencia)` | `_source_version`: `SHA-256` de `series_id \| data_referencia \| valor` | Converte `data` (`dd/MM/yyyy` → `DATE`) e `valor` (`DECIMAL(18,6)`), adicionando `serie_nome` (`selic`, `cdi`, `ptax_venda`). |
 | **Silver CEPEA**<br>`cepea_soja_paranagua` | **1 linha por indicador e data** | `(indicador, data_referencia)` | `_source_version`: `SHA-256` de data, indicador e preços | Schema explícito e comentários por coluna. Converte data, preços e timestamp; conta chaves/preços/timestamps inválidos e datas futuras. Em datas repetidas mantém a captura mais recente. Valores negativos são preservados (não são tratados como inválidos por sinal). |
@@ -364,8 +367,8 @@ O Job separado **`lakehouse-agro-soja-setup-cepea`** executa `notebooks/00_setup
 ### Convenção de particionamento na Landing
 - **IBGE**: o dado da PAM é anual; para manter o layout padronizado por ano/mês na landing, utiliza-se `mes=01.json` como fatia anual determinística (`ano={ano}/mes=01.json`).
 - **BCB**: extraído em fatias mensais (`series_id={series_id}/ano={ano}/mes={mes:02d}.json`) para evitar timeouts e permitir reprocessamento granular.
-- **CEPEA Paranaguá**: o XLS completo é preservado em `landing_cepea/paranagua/xls`; JSONs mensais com hash do conteúdo vão para `landing_cepea/paranagua/json/ano={ano}/mes={mes}`. O hash evita duplicação de snapshots idênticos e permite reingestão quando o CEPEA revisa valores.
-- **Entrada CEPEA**: envie exatamente um arquivo `.xls` para `landing_cepea/entrada/` antes de iniciar `bronze_cepea`; o Job não acessa o site CEPEA.
+- **CEPEA Paranaguá**: o XLS completo é preservado em `landing/cepea/paranagua/xls`; JSONs mensais com hash do conteúdo vão para `landing/cepea/paranagua/json/ano={ano}/mes={mes}`. O hash evita duplicação de snapshots idênticos e permite reingestão quando o CEPEA revisa valores.
+- **Entrada CEPEA**: envie exatamente um arquivo `.xls` para `landing/cepea/entrada/` antes de iniciar `bronze_cepea`; o Job não acessa o site CEPEA.
 
 ---
 
@@ -414,9 +417,9 @@ No XLS anexado, o recorte contém 2.494 datas cotadas (março/2016–fevereiro/2
 ### Como a idempotência é garantida
 1. **Landing determinística/versionada**: IBGE e BCB gravam suas fatias nos caminhos determinísticos; CEPEA salva o XLS e snapshots JSON com SHA-256 do conteúdo mensal, sem criar um novo arquivo para snapshots idênticos.
 2. **Auto Loader com checkpoints dedicados**:
-   - IBGE: `/Volumes/agro-soja/bronze/checkpoints/ibge_pam_sidra_pathfix`
-   - BCB: `/Volumes/agro-soja/bronze/checkpoints/bcb_sgs`
-   - CEPEA Paranaguá: `/Volumes/agro-soja/bronze/checkpoints/cepea_soja_paranagua`
+   - IBGE: `/Volumes/agro-soja/bronze/checkpoints/ibge_pam_landing`
+   - BCB: `/Volumes/agro-soja/bronze/checkpoints/bcb_sgs_landing`
+   - CEPEA Paranaguá: `/Volumes/agro-soja/bronze/checkpoints/cepea_soja_paranagua_landing`
    - Em uma segunda execução sem arquivos novos/alterados, `carregar_bronze()` registra `idempotencia: linhas_novas=0`.
 3. **Silver com `MERGE INTO` condicional por `_source_version`**:
    - O `MERGE` casa pela chave lógica (`codigo_uf + ano_safra`, `series_id + data_referencia` ou `indicador + data_referencia` CEPEA) e só executa `UPDATE SET *` quando `t._source_version <> s._source_version`.
@@ -492,4 +495,4 @@ Durante a construção e validação do pipeline no Databricks, seis problemas r
 6. **Consulta automatizada ao CEPEA não permitida no workspace Databricks**
    - **Onde travou**: tentativa de obter as cotações do CEPEA diretamente pelo ambiente Databricks, antes da ingestão na Bronze.
    - **Causa**: a consulta via API não pôde ser autorizada/executada a partir do workspace Databricks; por isso, o Job não poderia depender de acesso direto ao serviço.
-   - **Solução**: a planilha Excel oficial `.xls` do indicador Paranaguá (ID 92) foi baixada da página histórica do CEPEA/ESALQ e enviada ao volume `/Volumes/agro-soja/bronze/landing_cepea/entrada/`. O notebook Bronze lê o arquivo enviado, preserva o original, converte as cotações para JSON e confere a contagem de registros. Assim, a execução do Job não precisa chamar a API do CEPEA. As instruções de download e envio estão no [passo a passo para clonar e executar](#passo-a-passo-clonar-e-executar-do-zero).
+   - **Solução**: a planilha Excel oficial `.xls` do indicador Paranaguá (ID 92) foi baixada da página histórica do CEPEA/ESALQ e enviada ao volume único de landing (`/Volumes/agro-soja/bronze/landing/cepea/entrada/`). O notebook Bronze lê o arquivo enviado, preserva o original, converte as cotações para JSON e confere a contagem de registros. Assim, a execução do Job não precisa chamar a API do CEPEA. As instruções de download e envio estão no [passo a passo para clonar e executar](#passo-a-passo-clonar-e-executar-do-zero).

@@ -22,9 +22,7 @@ if importlib.util.find_spec("xlrd") is None:
 # MAGIC CREATE SCHEMA IF NOT EXISTS `agro-soja`.bronze;
 # MAGIC CREATE SCHEMA IF NOT EXISTS `agro-soja`.silver;
 # MAGIC CREATE SCHEMA IF NOT EXISTS `agro-soja`.gold;
-# MAGIC CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing_ibge;
-# MAGIC CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing_bcb;
-# MAGIC CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing_cepea;
+# MAGIC CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.landing;
 # MAGIC CREATE VOLUME IF NOT EXISTS `agro-soja`.bronze.checkpoints;
 # MAGIC CREATE TABLE IF NOT EXISTS `agro-soja`.bronze.ingestion_checkpoints (
 # MAGIC   source_id STRING NOT NULL,
@@ -101,22 +99,22 @@ add_missing_columns(
 FONTES = {
     "ibge": {
         "tabela": "ibge_pam_soja_raw",
-        "landing": "/Volumes/agro-soja/bronze/landing_ibge/ibge_pam",
-        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/ibge_pam_sidra_pathfix",
+        "landing": "/Volumes/agro-soja/bronze/landing/ibge",
+        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/ibge_pam_landing",
         "partition_columns": "ano",
     },
     "bcb": {
         "tabela": "bcb_sgs_raw",
-        "landing": "/Volumes/agro-soja/bronze/landing_bcb/bcb_sgs",
-        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/bcb_sgs",
+        "landing": "/Volumes/agro-soja/bronze/landing/bcb",
+        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/bcb_sgs_landing",
         "partition_columns": "ano,mes,series_id",
     },
     "cepea": {
         "tabela": "cepea_soja_paranagua_raw",
-        "landing": "/Volumes/agro-soja/bronze/landing_cepea/paranagua/json",
-        "input_landing": "/Volumes/agro-soja/bronze/landing_cepea/entrada",
-        "raw_landing": "/Volumes/agro-soja/bronze/landing_cepea/paranagua/xls",
-        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/cepea_soja_paranagua",
+        "landing": "/Volumes/agro-soja/bronze/landing/cepea/paranagua/json",
+        "input_landing": "/Volumes/agro-soja/bronze/landing/cepea/entrada",
+        "raw_landing": "/Volumes/agro-soja/bronze/landing/cepea/paranagua/xls",
+        "checkpoint": "/Volumes/agro-soja/bronze/checkpoints/cepea_soja_paranagua_landing",
         "partition_columns": "ano,mes",
     },
 }
@@ -174,6 +172,42 @@ print(f"checkpoint={CKPT}")
 
 CHECKPOINT_TABLE = "`agro-soja`.bronze.ingestion_checkpoints"
 HISTORY_TABLE = "`agro-soja`.bronze.ingestion_run_history"
+SCHEMA_POR_FONTE = {
+    "ibge": T.StructType([
+        T.StructField("ano", T.StringType(), True),
+        T.StructField("D1C", T.StringType(), True),
+        T.StructField("D1N", T.StringType(), True),
+        T.StructField("D2C", T.StringType(), True),
+        T.StructField("D2N", T.StringType(), True),
+        T.StructField("D3C", T.StringType(), True),
+        T.StructField("D3N", T.StringType(), True),
+        T.StructField("D4C", T.StringType(), True),
+        T.StructField("D4N", T.StringType(), True),
+        T.StructField("V", T.StringType(), True),
+        T.StructField("UN", T.StringType(), True),
+        T.StructField("MC", T.StringType(), True),
+        T.StructField("NC", T.StringType(), True),
+        T.StructField("_source_captured_at", T.StringType(), True),
+    ]),
+    "bcb": T.StructType([
+        T.StructField("series_id", T.StringType(), True),
+        T.StructField("ano", T.StringType(), True),
+        T.StructField("mes", T.StringType(), True),
+        T.StructField("data", T.StringType(), True),
+        T.StructField("valor", T.StringType(), True),
+        T.StructField("_source_captured_at", T.StringType(), True),
+    ]),
+    "cepea": T.StructType([
+        T.StructField("ano", T.StringType(), True),
+        T.StructField("mes", T.StringType(), True),
+        T.StructField("data_referencia", T.StringType(), True),
+        T.StructField("indicador", T.StringType(), True),
+        T.StructField("valor_brl_saca60kg", T.StringType(), True),
+        T.StructField("valor_usd_saca60kg", T.StringType(), True),
+        T.StructField("capturado_em", T.StringType(), True),
+        T.StructField("_source_captured_at", T.StringType(), True),
+    ]),
+}
 _CHECKPOINT_SCHEMA = T.StructType([
     T.StructField("source_id", T.StringType(), False),
     T.StructField("period_key", T.StringType(), False),
@@ -813,9 +847,9 @@ def carregar_bronze():
         spark.readStream.format("cloudFiles")
         .option("cloudFiles.format", "json")
         .option("multiLine", "true")
-        .option("cloudFiles.inferColumnTypes", "true")
-        .option("cloudFiles.schemaEvolutionMode", "addNewColumns")
+        .option("cloudFiles.schemaEvolutionMode", "none")
         .option("cloudFiles.schemaLocation", f"{CKPT}/_schema")
+        .schema(SCHEMA_POR_FONTE[FONTE])
     )
     if FONTE == "ibge":
         leitura = leitura.option("cloudFiles.partitionColumns", "ano")

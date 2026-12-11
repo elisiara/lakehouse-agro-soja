@@ -126,6 +126,61 @@ class IncrementalPlanningTests(unittest.TestCase):
             if python_source.strip():
                 compile(python_source, f"03_gold.py cell {index}", "exec")
 
+    def test_notebooks_use_single_landing_volume_structure(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        setup_source = (
+            repository_root / "notebooks/00_setup.py"
+        ).read_text(encoding="utf-8")
+        bronze_source = (
+            repository_root / "notebooks/01_bronze_ingestao.py"
+        ).read_text(encoding="utf-8")
+        for source in (setup_source, bronze_source):
+            self.assertIn("`agro-soja`.bronze.landing", source)
+            for legacy_volume in ("landing_ibge", "landing_bcb", "landing_cepea"):
+                self.assertNotIn(legacy_volume, source)
+            for folder in (
+                "/Volumes/agro-soja/bronze/landing/ibge",
+                "/Volumes/agro-soja/bronze/landing/bcb",
+                "/Volumes/agro-soja/bronze/landing/cepea",
+            ):
+                self.assertIn(folder, source)
+
+    def test_bronze_auto_loader_uses_explicit_schemas_for_empty_landing(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        bronze_source = (
+            repository_root / "notebooks/01_bronze_ingestao.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("SCHEMA_POR_FONTE", bronze_source)
+        self.assertIn(".schema(SCHEMA_POR_FONTE[FONTE])", bronze_source)
+        self.assertIn(
+            'option("cloudFiles.schemaEvolutionMode", "none")',
+            bronze_source,
+        )
+        self.assertNotIn(
+            'option("cloudFiles.schemaEvolutionMode", "addNewColumns")',
+            bronze_source,
+        )
+        self.assertNotIn(
+            'option("cloudFiles.inferColumnTypes", "true")',
+            bronze_source,
+        )
+        schema_by_source = bronze_source.split(
+            "SCHEMA_POR_FONTE = {", 1
+        )[1].split("\n}\n_CHECKPOINT_SCHEMA", 1)[0]
+        for source_name, partition_columns in {
+            "ibge": ("ano",),
+            "bcb": ("series_id", "ano", "mes"),
+            "cepea": ("ano", "mes"),
+        }.items():
+            source_schema = schema_by_source.split(
+                f'"{source_name}": T.StructType([', 1
+            )[1].split("]),", 1)[0]
+            for column in partition_columns:
+                self.assertIn(
+                    f'T.StructField("{column}", T.StringType(), True)',
+                    source_schema,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
