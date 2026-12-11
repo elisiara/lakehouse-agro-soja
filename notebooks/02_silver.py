@@ -23,7 +23,7 @@
 # MAGIC   _source_file STRING COMMENT 'Arquivo de origem na landing'
 # MAGIC )
 # MAGIC USING DELTA
-# MAGIC COMMENT 'PAM de soja por UF e ano, grão UF-ano';
+# MAGIC COMMENT 'Grão: uma linha por código IBGE da UF e ano-safra PAM de soja';
 # MAGIC
 # MAGIC CREATE TABLE IF NOT EXISTS `agro-soja`.silver.bcb_sgs (
 # MAGIC   series_id STRING COMMENT 'ID da série no SGS',
@@ -36,7 +36,7 @@
 # MAGIC   _source_file STRING COMMENT 'Arquivo de origem na landing'
 # MAGIC )
 # MAGIC USING DELTA
-# MAGIC COMMENT 'SGS do Banco Central por série e data';
+# MAGIC COMMENT 'Grão: uma linha por série SGS e data de referência';
 # MAGIC
 # MAGIC CREATE TABLE IF NOT EXISTS `agro-soja`.silver.cepea_soja_paranagua (
 # MAGIC   data_referencia DATE COMMENT 'Data da cotação diária CEPEA/ESALQ Paranaguá; chave do grão',
@@ -65,13 +65,41 @@
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Execução e verificação de idempotência
+# MAGIC
+# MAGIC `rebuild_silver=nao` processa somente versões Bronze novas. Para comprovar a idempotência, depois da primeira carga escolha a mesma `fonte`, defina `rebuild_silver=sim` e execute novamente: o notebook relê a Bronze completa, executa o `MERGE` real e exibe inserções, atualizações, exclusões e total de linhas afetadas. Sem dados ou revisões novas, o resultado esperado é **0 linhas afetadas**. Esse modo não apaga nem sobrescreve a tabela.
+
+# COMMAND ----------
+
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
-dbutils.widgets.dropdown("fonte", "ibge", ["ibge", "bcb", "cepea"])
-dbutils.widgets.dropdown("rebuild_silver", "nao", ["sim", "nao"])
+dbutils.widgets.dropdown(
+    "fonte",
+    "ibge",
+    ["ibge", "bcb", "cepea"],
+    "Fonte cujos dados Bronze serão convertidos para Silver",
+)
+dbutils.widgets.dropdown(
+    "rebuild_silver",
+    "nao",
+    ["sim", "nao"],
+    "Reler Bronze completa (sim para reconstrução ou prova de idempotência)",
+)
 FONTE = dbutils.widgets.get("fonte")
 REBUILD_SILVER = dbutils.widgets.get("rebuild_silver") == "sim"
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Contrato e decisão de escopo
+# MAGIC
+# MAGIC - **IBGE:** uma linha por `(codigo_uf, ano_safra)`; mantém registros com códigos numéricos e ano igual à partição, descartando cabeçalhos e anos divergentes.
+# MAGIC - **BCB:** uma linha por `(series_id, data_referencia)`; mantém as séries 11/Selic, 12/CDI e 10813/PTAX. IDs nulos seguem para a contagem de DQ; outros IDs ficam fora da Silver.
+# MAGIC - **CEPEA:** uma linha por `(indicador, data_referencia)`; mantém datas entre `2016-03-01` e `2026-02-28`.
+# MAGIC
+# MAGIC Quando há linhas a processar, cada função imprime a contagem da Bronze no lote, dentro e fora do escopo. Com `rebuild_silver=sim`, o lote inclui a Bronze completa; no modo incremental, conta somente as mudanças selecionadas.
 
 # COMMAND ----------
 
@@ -214,6 +242,50 @@ def latest_version(df, keys):
     )
 
 
+def exibir_metricas_merge(table_name, source_name):
+    operacao = spark.sql(
+        f"DESCRIBE HISTORY {table_name} LIMIT 1"
+    ).first()
+    if operacao is None or operacao["operation"] != "MERGE":
+        raise RuntimeError(
+            f"Esperava encontrar o MERGE mais recente de {table_name}."
+        )
+    metricas = operacao["operationMetrics"] or {}
+
+    def ler_metrica(nome):
+        valor = metricas.get(nome)
+        if valor is None:
+            raise RuntimeError(
+                f"Métrica Delta {nome} ausente no MERGE de {table_name}."
+            )
+        try:
+            return int(valor)
+        except (TypeError, ValueError) as erro:
+            raise RuntimeError(
+                f"Métrica Delta {nome} inválida no MERGE de {table_name}: "
+                f"{valor!r}"
+            ) from erro
+
+    inseridas = ler_metrica("numTargetRowsInserted")
+    atualizadas = ler_metrica("numTargetRowsUpdated")
+    removidas = ler_metrica("numTargetRowsDeleted")
+    afetadas = inseridas + atualizadas + removidas
+    print(
+        f"{source_name} MERGE: {afetadas} linhas afetadas "
+        f"(inseridas={inseridas}, atualizadas={atualizadas}, "
+        f"removidas={removidas})"
+    )
+    display(spark.createDataFrame(
+        [(afetadas, inseridas, atualizadas, removidas)],
+        [
+            "linhas_afetadas",
+            "linhas_inseridas",
+            "linhas_atualizadas",
+            "linhas_removidas",
+        ],
+    ))
+
+
 def silver_ibge():
     bronze, changed_files, bronze_version = bronze_changes(
         "ibge", "`agro-soja`.bronze.ibge_pam_soja_raw"
@@ -232,8 +304,8 @@ def silver_ibge():
     total_no_escopo = dados_no_escopo.count()
     print(
         "Escopo IBGE: "
-        f"Bronze={total_bronze} linhas, "
-        f"válidas={total_no_escopo}, "
+        f"Bronze no lote={total_bronze} linhas, "
+        f"dentro do escopo={total_no_escopo}, "
         f"fora do escopo={total_bronze - total_no_escopo} "
         "(cabeçalho, códigos não numéricos ou ano divergente da partição)"
     )
@@ -327,6 +399,9 @@ def silver_ibge():
             OR s._source_captured_at > t._source_captured_at) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    exibir_metricas_merge(
+        "`agro-soja`.silver.ibge_pam_soja", "IBGE"
+    )
     mark_files_processed("ibge", changed_files)
     mark_bronze_version("ibge", bronze_version)
 
@@ -344,12 +419,37 @@ def silver_bcb():
         mark_bronze_version("bcb", bronze_version)
         print("BCB Silver: nenhum commit Bronze novo; processamento ignorado.")
         return
+    serie_id = F.col("series_id").cast("string")
+    ids_configurados = serie_id.isin("11", "12", "10813")
+    ids_nulos = F.col("series_id").isNull()
+    contagens_escopo = bronze.agg(
+        F.count("*").alias("total_bronze"),
+        F.sum(F.when(ids_configurados, 1).otherwise(0)).alias(
+            "series_configuradas"
+        ),
+        F.sum(F.when(ids_nulos, 1).otherwise(0)).alias("ids_nulos"),
+    ).first()
+    total_bronze = contagens_escopo["total_bronze"]
+    total_no_escopo = contagens_escopo["series_configuradas"] or 0
+    total_ids_nulos = contagens_escopo["ids_nulos"] or 0
+    dados_para_validacao = bronze.filter(
+        ids_configurados | ids_nulos
+    )
+    print(
+        "Escopo BCB: "
+        f"Bronze no lote={total_bronze} linhas, "
+        f"séries configuradas={total_no_escopo}, "
+        f"IDs nulos para DQ={total_ids_nulos}, "
+        f"IDs fora do escopo={total_bronze - total_no_escopo - total_ids_nulos} "
+        "(Silver inclui as séries 11/Selic, 12/CDI e 10813/PTAX; "
+        "IDs nulos seguem para a contagem de qualidade)"
+    )
     nomes = F.create_map(
         F.lit("11"), F.lit("selic"),
         F.lit("12"), F.lit("cdi"),
         F.lit("10813"), F.lit("ptax_venda"),
     )
-    fonte = (bronze
+    fonte = (dados_para_validacao
         .select(
             F.col("series_id").cast("string").alias("series_id"),
             F.to_date(F.col("data"), "dd/MM/yyyy").alias("data_referencia"),
@@ -393,6 +493,7 @@ def silver_bcb():
             OR s._source_captured_at > t._source_captured_at) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    exibir_metricas_merge("`agro-soja`.silver.bcb_sgs", "BCB")
     mark_files_processed("bcb", changed_files)
     mark_bronze_version("bcb", bronze_version)
 
@@ -409,7 +510,7 @@ def silver_bcb():
 # MAGIC **Grão:** `(indicador, data_referencia)`, uma observação diária em R$/saca de 60 kg. O escopo inclui as safras 2016–2025: `2016-03-01` a `2026-02-28`; a contagem Bronze dentro e fora do período é impressa antes da DQ.
 # MAGIC **Inspeção da fonte (09/12/2026):** o XLS oficial respondeu HTTP 200; no período havia 2.494 datas, preços entre R$ 64,25 e R$ 207,14, sem zeros ou negativos. A execução calcula e imprime novamente mínimo, máximo, zeros e negativos a partir do Bronze.
 # MAGIC **Decisões de DQ:** conta chaves nulas, preços BRL não convertíveis, capturas não convertíveis, datas futuras e linhas de chaves repetidas. Registros fora do escopo ou com chave/preço BRL/captura inválidos ou data futura ficam fora da Silver; para duplicatas válidas, mantém-se a captura mais recente. **Não existe filtro de preço positivo**: valores negativos e zero são preservados se forem numéricos. As violações são contadas no log antes das exclusões/deduplicação.
-# MAGIC O `MERGE` usa indicador + data e só atualiza quando `_source_version` muda. As métricas Delta são exibidas no fim; na segunda execução sem alteração, o esperado é 0 inserções, 0 atualizações e 0 remoções.
+# MAGIC O `MERGE` usa indicador + data e só atualiza quando `_source_version` muda e a captura de origem é mais nova. As métricas Delta são exibidas no fim. Para executar o segundo `MERGE` e comprovar idempotência, use `rebuild_silver=sim`; sem revisões, o esperado é 0 linhas afetadas.
 
 # COMMAND ----------
 
@@ -461,7 +562,7 @@ def silver_cepea():
     fonte_escopo = fonte.filter(dentro_escopo)
     print(
         "Escopo CEPEA/ESALQ Paranaguá: "
-        f"Bronze={total_bronze} linhas, "
+        f"Bronze no lote={total_bronze} linhas, "
         f"no período={fonte_escopo.count()}, "
         f"fora do período ou sem data={fora_escopo} "
         "(2016-03-01 a 2026-02-28, safras 2016–2025)"
@@ -515,6 +616,9 @@ def silver_cepea():
             OR s._source_captured_at > t._source_captured_at) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    exibir_metricas_merge(
+        "`agro-soja`.silver.cepea_soja_paranagua", "CEPEA"
+    )
     mark_files_processed("cepea", changed_files)
     mark_bronze_version("cepea", bronze_version)
 
@@ -526,24 +630,6 @@ def silver_cepea():
         f"chaves válidas após DQ={total_chaves_validas}, "
         f"arquivos no lote={changed_files.count()}"
     )
-    display(
-        spark.sql("DESCRIBE HISTORY `agro-soja`.silver.cepea_soja_paranagua")
-        .select(
-            "version",
-            "timestamp",
-            "operation",
-            F.col("operationMetrics")["numTargetRowsInserted"].alias("linhas_inseridas"),
-            F.col("operationMetrics")["numTargetRowsUpdated"].alias("linhas_atualizadas"),
-            F.col("operationMetrics")["numTargetRowsDeleted"].alias("linhas_removidas"),
-        )
-        .limit(1)
-    )
-    print(
-        "Idempotência: na segunda execução sem alteração dos preços, "
-        "o MERGE deve indicar 0 inserções, 0 atualizações e 0 remoções."
-    )
-
-
 if FONTE == "ibge":
     silver_ibge()
 elif FONTE == "bcb":

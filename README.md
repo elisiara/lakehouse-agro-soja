@@ -427,22 +427,17 @@ No XLS anexado, o recorte contém 2.494 datas cotadas (março/2016–fevereiro/2
    - CEPEA Paranaguá: `/Volumes/agro-soja/bronze/checkpoints/cepea_soja_paranagua_landing`
    - Em uma segunda execução sem arquivos novos/alterados, `carregar_bronze()` registra `idempotencia: linhas_novas=0`.
 3. **Silver com `MERGE INTO` condicional por `_source_version`**:
-   - O `MERGE` casa pela chave lógica (`codigo_uf + ano_safra`, `series_id + data_referencia` ou `indicador + data_referencia` CEPEA) e só executa `UPDATE SET *` quando `t._source_version <> s._source_version`.
-   - Em uma segunda execução sobre os mesmos dados, nenhuma linha é inserida ou atualizada (`0` linhas mexidas).
+   - O `MERGE` casa pela chave lógica (`codigo_uf + ano_safra`, `series_id + data_referencia` ou `indicador + data_referencia` CEPEA) e só executa `UPDATE SET *` quando `_source_version` muda e a captura de origem é mais nova (ou o timestamp-alvo é nulo).
+   - As métricas do `MERGE` exibem linhas inseridas, atualizadas, removidas e afetadas. Para executar um `MERGE` real de verificação após a carga inicial, rode novamente `02_silver.py` com a mesma `fonte` e `rebuild_silver=sim`; sem revisões novas, o resultado esperado é `linhas_afetadas=0`.
 
-### Evidência da segunda execução (Idempotência)
-> *Preencher com a saída da 2ª execução no Databricks (`DESCRIBE HISTORY` / métricas do `MERGE`):*
+### Como verificar a segunda execução (Idempotência)
+Na execução incremental normal, a Silver pula o `MERGE` quando não há mudanças na Bronze. Para testar a condição de versão e observar a métrica de um `MERGE` sem alterações:
 
-```text
-# Bronze (2ª execução)
-idempotencia: linhas_novas=0
+1. Execute a Silver da fonte após a Bronze estar carregada.
+2. No notebook `02_silver.py`, mantenha a mesma `fonte` e escolha `rebuild_silver=sim`.
+3. Execute novamente e confira a tabela exibida e o log `MERGE`.
 
-# Silver (2ª execução — DESCRIBE HISTORY)
-operation: MERGE
-numTargetRowsInserted: [0]
-numTargetRowsUpdated:  [0]
-numTargetRowsDeleted:  [0]
-```
+O notebook relê a Bronze completa, mas não apaga nem sobrescreve a Silver. Sem revisões ou chaves ausentes, `linhas_afetadas`, `linhas_inseridas`, `linhas_atualizadas` e `linhas_removidas` devem ser `0`. Se algum dado mudou ou estava ausente, o `MERGE` informa as linhas realmente inseridas/atualizadas em vez de afirmar sucesso com zero.
 
 ---
 
